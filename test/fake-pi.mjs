@@ -28,6 +28,18 @@ const UI_TIMEOUT_MS = Number(process.env.FAKE_PI_UI_TIMEOUT_MS || 10000);
 // FAKE_PI_GOAL=1：模拟 pi-agent-goal 扩展（/goal 指令 + 会话分支上的 goal-state 条目）
 const GOAL_MODE = process.env.FAKE_PI_GOAL === "1";
 
+// FAKE_PI_ENV_LOG：启动时把关心的环境变量写进文件（测试 API key 注入用）。
+// FAKE_PI_ENV_LOG_KEYS 逗号分隔，默认 DEEPSEEK_API_KEY。
+const ENV_LOG = process.env.FAKE_PI_ENV_LOG;
+if (ENV_LOG) {
+	const keys = (process.env.FAKE_PI_ENV_LOG_KEYS || "DEEPSEEK_API_KEY")
+		.split(",")
+		.map((s) => s.trim())
+		.filter(Boolean);
+	const seen = Object.fromEntries(keys.map((key) => [key, process.env[key] || null]));
+	fs.appendFileSync(ENV_LOG, `${JSON.stringify(seen)}\n`);
+}
+
 const logStream = LOG_PATH ? fs.createWriteStream(LOG_PATH, { flags: "a" }) : null;
 const out = (record) => process.stdout.write(`${JSON.stringify(record)}\n`);
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

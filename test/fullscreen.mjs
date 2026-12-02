@@ -3,12 +3,11 @@
  *
  * 守护这几件事：
  *   1. 支持全屏时右上角按钮出现；不支持时保持隐藏、也不去调用；
- *   2. 进页面会自动请求一次全屏（浏览器通常会以「缺少用户手势」拒绝）；
- *   3. 被拒后把请求挂到第一次 click / keydown 上重试，成功一次即收手；
- *   3b. 点在输入框上的手势不抢全屏（全屏改视口会撞软键盘动画，安卓上导致
+ *   2. 进页面不自动请求全屏（自动全屏会撞软键盘动画，安卓上导致
  *      「键盘弹了但没光标、打不了字」）；
+ *   3. 点击 / 按键等普通手势也不会触发全屏，只有按钮能进；
  *   4. 全屏中按钮变成「退出全屏」图标与高亮态；
- *   5. 手动退出全屏后，下一次点击不会再自动进入。
+ *   5. 点按钮能退出全屏，状态同步。
  *
  * Run: node test/fullscreen.mjs
  */
@@ -118,43 +117,38 @@ async function boot({ supported = true } = {}) {
 const click = (window, node) => node.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
 
 async function main() {
-	// ---- 支持全屏：按钮出现，加载时自动请求一次但被拒 ----
+	// ---- 支持全屏：按钮出现，加载时不自动请求 ----
 	const { window, doc, fs } = await boot({ supported: true });
 	const btn = doc.getElementById("toggle-fullscreen");
 	assert.ok(btn, "index.html 里应有全屏按钮");
 	assert.equal(btn.classList.contains("hidden"), false, "支持的浏览器应显示全屏按钮");
-	assert.equal(fs.requests, 1, "进页面应自动请求一次全屏");
-	assert.equal(doc.fullscreenElement, null, "自动请求被拒后不应处于全屏");
+	assert.equal(fs.requests, 0, "进页面不应自动请求全屏");
+	assert.equal(doc.fullscreenElement, null, "进页面不应处于全屏");
 	assert.equal(btn.getAttribute("aria-pressed"), "false");
-	console.log("✓ 进页面自动请求     被拒后不报错、按钮可用");
+	console.log("✓ 进页面不自动全屏   按钮可用、不发请求");
 
-	// ---- 点在输入框上的手势不抢全屏（会和软键盘动画打架）----
-	fs.allowGesture = true;
-	click(window, doc.getElementById("input"));
-	await delay(20);
-	assert.equal(fs.requests, 1, "点输入框不应顺手请求全屏（会和软键盘的打开动画撞在一起）");
-	assert.equal(doc.fullscreenElement, null, "不应因为点输入框而进入全屏");
-	console.log("✓ 点输入框不抢全屏   留到下一个安全手势");
-
-	// ---- 第一次手势重试成功 ----
+	// ---- 普通点击 / 按键不触发全屏 ----
 	fs.allowGesture = true;
 	click(window, doc.getElementById("empty-state"));
+	click(window, doc.getElementById("input"));
+	window.document.documentElement.dispatchEvent(new window.KeyboardEvent("keydown", { key: "a" }));
 	await delay(20);
-	assert.equal(fs.requests, 2, "第一次点击应重试一次全屏");
-	assert.equal(doc.fullscreenElement, doc.documentElement, "手势内请求应进入全屏");
+	assert.equal(fs.requests, 0, "普通手势不应触发全屏");
+	assert.equal(doc.fullscreenElement, null, "不应因为普通手势进入全屏");
+	console.log("✓ 普通手势不抢全屏   只有按钮能进");
+
+	// ---- 点按钮进入全屏 ----
+	click(window, btn);
+	await delay(20);
+	assert.equal(fs.requests, 1, "点按钮应请求全屏");
+	assert.equal(doc.fullscreenElement, doc.documentElement, "按钮应进入全屏");
 	assert.equal(btn.getAttribute("aria-pressed"), "true", "全屏中按钮应标记 aria-pressed");
 	assert.equal(btn.classList.contains("on"), true, "全屏中按钮应高亮");
 	assert.equal(btn.querySelector(".ic-expand").classList.contains("hidden"), true, "全屏时隐藏展开图标");
 	assert.equal(btn.querySelector(".ic-exit").classList.contains("hidden"), false, "全屏时显示收起图标");
-	console.log("✓ 首次手势进入全屏   按钮切换成「退出全屏」");
+	console.log("✓ 按钮进入全屏       按钮切换成「退出全屏」");
 
-	// ---- 之后不再自动抢点击 ----
-	click(window, doc.getElementById("empty-state"));
-	await delay(20);
-	assert.equal(fs.requests, 2, "进入全屏后不应再自动请求");
-	console.log("✓ 只自动一次         后续点击不重复请求");
-
-	// ---- 点按钮退出，且之后不再自动进入 ----
+	// ---- 再次点按钮退出全屏 ----
 	click(window, btn);
 	await delay(20);
 	assert.equal(fs.exits, 1, "点按钮应退出全屏");
@@ -163,17 +157,12 @@ async function main() {
 	assert.equal(btn.classList.contains("on"), false);
 	console.log("✓ 按钮退出全屏       状态同步");
 
+	// ---- 退出后普通点击仍然不自动进入 ----
+	fs.allowGesture = true;
 	click(window, doc.getElementById("empty-state"));
 	await delay(20);
-	assert.equal(fs.requests, 2, "手动退出后不应再把下一次点击变成全屏");
-	console.log("✓ 退出后不再自动     用户能关得掉");
-
-	// ---- 按钮本身也能主动进入 ----
-	click(window, btn);
-	await delay(20);
-	assert.equal(fs.requests, 3, "点按钮应主动进入全屏");
-	assert.equal(doc.fullscreenElement, doc.documentElement);
-	console.log("✓ 按钮进入全屏       手动可用");
+	assert.equal(fs.requests, 1, "退出后普通点击不应自动进入全屏");
+	console.log("✓ 退出后不自动         用户能关得掉");
 
 	// ---- 不支持全屏的浏览器（例如 iPhone Safari）----
 	const noFs = await boot({ supported: false });

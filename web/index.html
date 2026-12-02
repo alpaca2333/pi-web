@@ -221,6 +221,29 @@
 							<button id="scale-reset" class="btn ghost" type="button">恢复默认</button>
 						</div>
 					</div>
+					<div class="setting">
+						<div class="setting-head">
+							<label for="deepseek-key">DeepSeek API Key</label>
+							<span id="deepseek-key-state" class="setting-value key-state" data-state="empty">未配置</span>
+						</div>
+						<input
+							id="deepseek-key"
+							class="text-input"
+							type="password"
+							placeholder="sk-…"
+							autocomplete="off"
+							spellcheck="false"
+							aria-describedby="deepseek-key-help"
+						/>
+						<div class="setting-preview" id="deepseek-key-help">
+							<p>写进 pi 自己的凭据文件 <code>~/.pi/agent/auth.json</code>（权限 0600），终端里的 <code>pi</code> 与 Web 共用同一把 key。</p>
+							<p>保存后新开的 pi 进程生效；正在生成的对话保持原样，可在新标签页使用新 key。「清除」会删掉 auth.json 里的 deepseek 凭据。</p>
+						</div>
+						<div class="setting-actions">
+							<button id="deepseek-key-clear" class="btn ghost" type="button">清除</button>
+							<button id="deepseek-key-save" class="btn primary" type="button">保存</button>
+						</div>
+					</div>
 				</div>
 			</div>
 		</div>

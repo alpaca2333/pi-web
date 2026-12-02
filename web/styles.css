@@ -1880,6 +1880,36 @@ body {
 	cursor: pointer;
 }
 
+.text-input {
+	width: 100%;
+	padding: 0.5rem 0.625rem;
+	border: 1px solid transparent;
+	border-radius: 0.5rem;
+	background: var(--bg-elev-2);
+	color: var(--text);
+	font: inherit;
+	font-size: 0.8125rem;
+	font-family: var(--mono);
+}
+
+.text-input:focus {
+	outline: none;
+	border-color: var(--accent-line);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.key-state[data-state="set"] {
+	color: var(--accent);
+}
+
+.key-state[data-state="env"] {
+	color: var(--text-dim);
+}
+
+.key-state[data-state="empty"] {
+	color: var(--text-faint);
+}
+
 .setting-preview {
 	margin-top: 0.5rem;
 	padding: 0.625rem 0.75rem;

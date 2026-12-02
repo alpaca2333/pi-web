@@ -224,7 +224,7 @@ function keyboardShown() {
 	return vv.height < base - 120;
 }
 
-// 键盘当前是否（按我们的判断）占着视口；armAutoFullscreen 会看它
+// 键盘当前是否（按我们的判断）占着视口
 let keyboardOpen = false;
 let viewportPending = 0;
 const nextFrame = (cb) =>
@@ -291,10 +291,8 @@ function watchViewport() {
 // ------------------------------------------------------------ 全屏
 
 /**
- * Fullscreen API 要求 requestFullscreen 由用户手势直接触发，页面加载时直接调用
- * 基本都会被拒（NotAllowedError）。所以这里先试一次，被拒就把请求挂到
- * 「用户的第一次点按 / 按键」上，只挂一次：观感上仍然是进页面就全屏，同时
- * 不会出现「点哪里都变成全屏」。手动退出全屏后不再自动进入，避免用户关不掉。
+ * 全屏只由右上角按钮手动触发，进页面不再自动请求：自动全屏会改布局和视口高度，
+ * 撞上软键盘的打开动画，安卓上容易出现「键盘弹出来了，但没有光标、也打不进字」。
  */
 const fullscreenEl = () => doc.fullscreenElement || doc.webkitFullscreenElement || null;
 
@@ -341,40 +339,6 @@ function syncFullscreenButton() {
 async function toggleFullscreen() {
 	if (fullscreenEl()) return exitFullscreen();
 	if (!(await enterFullscreen()) && fullscreenSupported()) toast("浏览器拒绝了全屏请求，请再点一次");
-}
-
-function armAutoFullscreen() {
-	// 用 click / keydown：事件目标已经确定，全屏引起的布局变化不会把这次点击拐到别的元素
-	const gestures = ["click", "keydown"];
-	let armed = true;
-
-	const disarm = () => {
-		if (!armed) return;
-		armed = false;
-		for (const type of gestures) window.removeEventListener(type, onGesture, true);
-		doc.removeEventListener("fullscreenchange", onExit);
-	};
-	// 用户自己退出全屏 → 别再把下一次点击变成全屏
-	const onExit = () => {
-		if (!fullscreenEl()) disarm();
-	};
-	const onGesture = (event) => {
-		// 点的就是全屏按钮：交给它的 click 处理，这里别抢
-		if (event.target instanceof Element && event.target.closest("#toggle-fullscreen")) return disarm();
-		// 点在输入框上、或者软键盘已经弹着的时候，别顺手进全屏：全屏会改布局和
-		// 视口高度，正好撞上软键盘的打开动画，安卓上就会出现「键盘弹出来了，
-		// 但没有光标、也打不进字」。把这个手势放过去，留给下一个安全的手势。
-		if (isEditable(event.target) || keyboardOpen) return;
-		// 在手势里发起，浏览器才认
-		enterFullscreen().finally(disarm);
-	};
-
-	for (const type of gestures) window.addEventListener(type, onGesture, true);
-	doc.addEventListener("fullscreenchange", onExit);
-	// 部分环境（已安装为 PWA / 桌面浏览器宽松策略）加载时就能进；否则等第一次手势
-	enterFullscreen().then((ok) => {
-		if (ok) disarm();
-	});
 }
 
 const S = {
@@ -489,11 +453,118 @@ function openSettings() {
 	if (!modal) return;
 	applySettings();
 	modal.classList.remove("hidden");
+	loadProviderKeyStatus();
 	$("scale-slider")?.focus();
 }
 
 function closeSettings() {
 	$("settings-modal")?.classList.add("hidden");
+}
+
+// ------------------------------------------------------------ DeepSeek API Key
+
+// key 存在服务端（pi-web 自己的配置目录），浏览器只会拿到打码后的回显。
+let providerKeyStatus = null;
+let providerKeySaving = false;
+
+function renderProviderKeyStatus(status) {
+	const label = $("deepseek-key-state");
+	if (!label) return;
+	if (!status) {
+		label.textContent = "…";
+		delete label.dataset.state;
+		return;
+	}
+	if (!status.configured) {
+		label.textContent = "未配置";
+		label.dataset.state = "empty";
+		return;
+	}
+	label.dataset.state = status.source === "env" ? "env" : "set";
+	label.textContent = status.source === "env" ? `${status.masked}（来自环境变量）` : status.masked;
+}
+
+async function loadProviderKeyStatus() {
+	renderProviderKeyStatus(null);
+	try {
+		const res = await fetch("/api/settings/keys");
+		const payload = await res.json().catch(() => ({}));
+		if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`);
+		providerKeyStatus = payload.providers?.deepseek ?? null;
+		renderProviderKeyStatus(providerKeyStatus);
+	} catch {
+		providerKeyStatus = null;
+		const label = $("deepseek-key-state");
+		if (label) {
+			label.textContent = "读取失败";
+			label.dataset.state = "empty";
+		}
+	}
+}
+
+async function saveProviderKey(key) {
+	const res = await fetch(`/api/settings/keys?client=${encodeURIComponent(clientId)}`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ provider: "deepseek", key }),
+	});
+	const payload = await res.json().catch(() => ({}));
+	if (!res.ok) throw new Error(payload.error || `请求失败 (HTTP ${res.status})`);
+	providerKeyStatus = payload.status ?? null;
+	renderProviderKeyStatus(providerKeyStatus);
+	return payload;
+}
+
+async function onSaveProviderKey() {
+	if (providerKeySaving) return;
+	const input = $("deepseek-key");
+	const key = (input?.value || "").trim();
+	if (!key) {
+		toast("先填入 DeepSeek API Key，再保存", "warning");
+		input?.focus();
+		return;
+	}
+	providerKeySaving = true;
+	const button = $("deepseek-key-save");
+	if (button) button.disabled = true;
+	try {
+		const payload = await saveProviderKey(key);
+		if (input) input.value = "";
+		// applied：服务端已经把这个标签页还没开场次的 pi 进程换成了新 key
+		if (payload.applied) toast("已保存 DeepSeek API Key，新进程已用上", "info");
+		else toast("已保存 DeepSeek API Key；正在进行的对话不受影响，新标签页使用新 key", "info");
+	} catch (err) {
+		toast(err.message, "error");
+	} finally {
+		providerKeySaving = false;
+		if (button) button.disabled = false;
+	}
+}
+
+async function onClearProviderKey() {
+	if (providerKeySaving) return;
+	const ok = await askConfirm({
+		title: "清除 DeepSeek API Key",
+		message: "会从 pi 的 auth.json 里删掉 deepseek 凭据（终端里的 pi 也不再使用它）。环境变量 DEEPSEEK_API_KEY 仍然可能生效。",
+		okText: "清除",
+		danger: true,
+	});
+	if (!ok) return;
+	providerKeySaving = true;
+	const button = $("deepseek-key-clear");
+	if (button) button.disabled = true;
+	try {
+		const payload = await saveProviderKey("");
+		const input = $("deepseek-key");
+		if (input) input.value = "";
+		if (payload.applied) toast("已清除 DeepSeek API Key，新进程不再带它", "info");
+		else toast("已清除 DeepSeek API Key；正在进行的对话不受影响", "info");
+	} catch (err) {
+		toast(err.message, "error");
+	} finally {
+		providerKeySaving = false;
+		if (button) button.disabled = false;
+	}
 }
 
 // ------------------------------------------------------------ confirm dialog
@@ -1375,6 +1446,10 @@ function imageGrid(images) {
 		img.alt = "图片";
 		img.src = src;
 		img.addEventListener("click", () => openLightbox(src));
+		// 图片解码完才知道多高：晚到的高度增长会把停在底部的视图顶到上面去
+		img.addEventListener("load", () => {
+			if (stickBottom) pinToBottom();
+		});
 		grid.append(img);
 	}
 	return grid;
@@ -1469,6 +1544,80 @@ function nearBottom() {
 	return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < threshold;
 }
 
+const rafTick = globalThis.requestAnimationFrame
+	? (cb) => globalThis.requestAnimationFrame(cb)
+	: (cb) => setTimeout(cb, 16);
+
+/**
+ * 「用户还想待在底部吗」——进入会话、自己发消息、流式输出时都是 true；
+ * 用户往上滚就变 false。图片解码这类晚到的高度变化只在 true 时才把视图拉回底部。
+ */
+let stickBottom = true;
+
+/**
+ * 把视图钉在底部 —— 滚一次是不够的。
+ *
+ * .messages.dense 让屏外消息用 content-visibility 跳过布局，它们的高度只是
+ * contain-intrinsic-size 的估算值，于是会这样：滚到底 → 又一批消息进入视口、拿到真实
+ * 高度 → scrollHeight 变大 → 刚才那个 scrollTop 就停在了「半山腰」。所以这里逐帧
+ * 「读一次高度、写一次 scrollTop」，直到高度不再变化（通常两帧；每帧只读一次布局，
+ * 不随消息条数增长）。万一估算差太多、帧数用完还在长，就摘掉 dense 做一次完整布局，
+ * 用真实高度定位再戴回去（auto 关键字会记住这一轮的真实尺寸，下次就准了）。
+ */
+const PIN_MAX_FRAMES = 16;
+let pinToken = 0;
+let pinning = false;
+
+/** 用户自己动了（滚轮/触摸滚动）：立刻停手，别把人家拽回底部 */
+function cancelPin() {
+	pinToken += 1;
+	pinning = false;
+	stickBottom = false;
+}
+
+function pinToBottom() {
+	const token = (pinToken += 1);
+	// 流式输出时高度每帧都在长，那是新内容，不是估算误差：跟几帧就够
+	const maxFrames = S.streaming ? 4 : PIN_MAX_FRAMES;
+	pinning = true;
+	let last = -1;
+	let frames = 0;
+	const step = () => {
+		if (token !== pinToken) return; // 来了新的重绘，或者用户自己滚了
+		const height = messagesEl.scrollHeight; // 每帧只读一次布局
+		messagesEl.scrollTop = height; // 写位置不会再触发重排
+		const stable = height === last;
+		last = height;
+		frames += 1;
+		if (stable) {
+			pinning = false;
+			return;
+		}
+		if (frames >= maxFrames) {
+			pinning = false;
+			if (!S.streaming) pinWithFullLayout(token);
+			return;
+		}
+		rafTick(step);
+	};
+	step();
+}
+
+/** 兜底：估算高度和真实高度差太多时，完整布局一次再定位 */
+function pinWithFullLayout(token) {
+	const dense = messagesEl.classList.contains("dense");
+	try {
+		if (dense) messagesEl.classList.remove("dense");
+		messagesEl.scrollTop = messagesEl.scrollHeight;
+	} finally {
+		if (dense) messagesEl.classList.add("dense");
+	}
+	rafTick(() => {
+		if (token !== pinToken) return;
+		messagesEl.scrollTop = messagesEl.scrollHeight;
+	});
+}
+
 /**
  * 全量重绘（切会话/刷新）时先关掉滚动。
  * 每条消息都去读 scrollHeight 会把一次布局变成 N 次（长会话在手机上就是几百次
@@ -1483,17 +1632,15 @@ function beginBatchRender() {
 function endBatchRender() {
 	batchDepth = Math.max(0, batchDepth - 1);
 	if (batchDepth > 0) return;
+	// 重绘完就是「从头翻到最新」：停在底部，并跟到布局稳定为止
+	stickBottom = true;
 	scrollToBottom(true);
-	// content-visibility 用估算高度参与首次布局，这一帧之后再校正一次
-	const raf = globalThis.requestAnimationFrame || ((cb) => setTimeout(cb, 16));
-	raf(() => {
-		if (nearBottom()) messagesEl.scrollTop = messagesEl.scrollHeight;
-	});
 }
 
 function scrollToBottom(force = false) {
 	if (batchDepth > 0) return;
-	if (force || nearBottom()) messagesEl.scrollTop = messagesEl.scrollHeight;
+	if (!force && !nearBottom()) return;
+	pinToBottom();
 }
 
 function relTime(ts) {
@@ -4065,14 +4212,13 @@ function boot() {
 	});
 
 	// ---- 全屏 ----
-	// 不支持的浏览器（如 iPhone Safari 对普通元素）不显示按钮，也不自动调用
+	// 只保留按钮手动切换，不自动进入；不支持的浏览器（如 iPhone Safari 对普通元素）不显示按钮
 	if (fullscreenSupported()) {
 		$("toggle-fullscreen").classList.remove("hidden");
 		syncFullscreenButton();
 		doc.addEventListener("fullscreenchange", syncFullscreenButton);
 		doc.addEventListener("webkitfullscreenchange", syncFullscreenButton);
 		$("toggle-fullscreen").addEventListener("click", () => toggleFullscreen());
-		armAutoFullscreen();
 	}
 
 	$("open-settings").addEventListener("click", openSettings);
@@ -4083,6 +4229,15 @@ function boot() {
 	});
 	$("scale-slider").addEventListener("input", (event) => setScale(event.target.value));
 	$("scale-reset").addEventListener("click", () => setScale(SCALE_DEFAULT));
+	$("deepseek-key-save").addEventListener("click", onSaveProviderKey);
+	$("deepseek-key-clear").addEventListener("click", onClearProviderKey);
+	// 输入框里回车 = 保存（别把 key 留在框里忘了点）
+	$("deepseek-key").addEventListener("keydown", (event) => {
+		if (event.key === "Enter") {
+			event.preventDefault();
+			onSaveProviderKey();
+		}
+	});
 
 	// ---- 确认弹窗（删除会话等） ----
 	$("confirm-ok").addEventListener("click", () => finishConfirm(true));
@@ -4247,10 +4402,22 @@ function boot() {
 		chooseThinkingLevel(thinkingLevels()[Number(event.target.value)]);
 	});
 
-	jumpBtn.addEventListener("click", () => scrollToBottom(true));
+	jumpBtn.addEventListener("click", () => {
+		stickBottom = true;
+		scrollToBottom(true);
+	});
 	messagesEl.addEventListener("scroll", () => {
-		const show = !nearBottom();
-		jumpBtn.classList.toggle("hidden", !show);
+		const near = nearBottom();
+		// 钉底部的过程中滚动是我们自己触发的，别把 stick 标记写坏
+		if (!pinning) stickBottom = near;
+		jumpBtn.classList.toggle("hidden", !near);
+	});
+	// 滚轮 / 手指滑动 / 拖滚动条是明确的「我要看上面」：别再用 pinToBottom 拽回来
+	for (const type of ["wheel", "touchmove"]) {
+		messagesEl.addEventListener(type, cancelPin, { passive: true });
+	}
+	messagesEl.addEventListener("pointerdown", (event) => {
+		if (event.target === messagesEl) cancelPin();
 	});
 
 	messagesEl.addEventListener("click", async (event) => {

@@ -51,15 +51,22 @@ cd pi-web
 
 ### 配置模型凭据
 
-pi-web 不保存、不转发密钥，完全复用 pi 自己的配置（`~/.pi/agent/auth.json` 与 `~/.pi/agent/models-store.json`）。两种方式任选：
+pi 自己的配置（`~/.pi/agent/auth.json` 与 `~/.pi/agent/models-store.json`）始终有效。除此之外，pi-web 设置面板里还能直接填 **DeepSeek API Key**（侧边栏左下角齿轮 → 「DeepSeek API Key」），三种方式任选：
 
-1. 先在终端跑一次 `pi` 完成登录/选择模型，之后启动 pi-web 即可；
-2. 或通过环境变量提供密钥再启动 server，例如：
+1. **设置面板里填（推荐）**：打开设置 → 填入 key → 保存。写进 **pi 自己的凭据文件 `~/.pi/agent/auth.json`**（`{"type":"api_key","key":"…"}`，权限 0600，其它 provider 的凭据原样保留），所以终端里的 `pi` 和 Web 端用的是同一把 key。浏览器只会拿到打码后的回显（`sk-a…mnop`），key 明文不会回传给页面。
+   - 为什么写 auth.json 而不是塞环境变量：pi 的凭据解析是「auth.json 里有这条凭据就只用它，`DEEPSEEK_API_KEY` 只在没有存过凭据时才看」。如果你以前在终端 `pi auth login` 过，环境变量就被忽略了，设置面板会显得没生效。
+   - 保存后，如果你当前这个标签页还是空对话（没在跑、也没开过会话），服务端会直接把这个标签页的 pi 进程换成读新凭据的；正在生成的对话、已经开过会话的标签页不受影响（新标签页立即可用）。
+   - 点「清除」会从 `auth.json` 删掉 deepseek 这条（终端里的 pi 也不再使用它）；如果只有环境变量，状态会标注「来自环境变量」。
+   - pi 的配置目录不是默认值时（`PI_CODING_AGENT_DIR`，或 `--pi-args "--agent-dir …"`），pi-web 会跟着写到同一个 `auth.json`。
+2. 先在终端跑一次 `pi` 完成登录/选择模型，之后启动 pi-web 即可；
+3. 或通过环境变量提供密钥再启动 server（只在这条凭据没存进 auth.json 时生效），例如：
 
 ```bash
 DEEPSEEK_API_KEY=... node server.js
 # 其他示例：ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY / OPENROUTER_API_KEY
 ```
+
+服务端接受的 provider（`POST /api/settings/keys` 的 `provider` 字段）：`deepseek`、`anthropic`、`openai`、`gemini`、`openrouter`，分别对应同名环境变量；设置面板目前只暴露 DeepSeek。
 
 默认模型取自 pi 的 settings；也可以用 `--pi-args "--provider deepseek --model deepseek-flash"` 固定模型。
 
@@ -112,9 +119,9 @@ node server.js --pi-args "--provider deepseek --model deepseek-flash"
 - **/指令与自动补全**：输入框以 `/` 开头时会在上方弹出补全菜单，也可以点附件按钮旁边的 `/` 按钮打开完整列表（不会吞掉已输入的草稿；选中指令后按钮隐藏，清空输入后恢复）。列表包含 Web 内置指令和 pi 的扩展命令 / 提示模板 / 技能（启动时通过 `get_commands` 拉取）。↑↓ 选择、Tab 补全、Enter 补全或执行、Esc 关闭。Web 内置：`/new` 新对话、`/model [provider/model]` 切换模型、`/thinking <level>` 设置思考强度、`/compact [说明]` 压缩上下文、`/settings` 打开设置、`/stop` 停止生成、`/help` 浏览全部指令（这几个是 pi 的 TUI 内置命令，RPC 模式下不生效，所以在 Web 端实现）；其余 `/名称`（扩展命令、提示模板、`/skill:名称`）原样作为 prompt 发给 pi 执行，未知指令也会照常发送。`/model` 和 `/thinking` 的参数也支持模糊补全。
 - **目标（/goal）**：装了 `pi-agent-goal` 扩展时，`/goal` 是 Web 内置指令：从补全列表选中或直接输入 `/goal` 会打开目标面板（没有目标时是新建表单，提交后交给 pi 起草目标与验收标准；已有目标时是详情 + 操作按钮）。目标存在时输入框上方常驻一条目标条：状态（进行中 / 已暂停 / 已完成）、验收 / 完成 / 阻塞计数、当前工作，点「详情」看完整验收标准与约束，「暂停 / 继续」直接生效。`/goal status|<objective>|start|pause|resume|edit|complete|clear|import` 手敲时仍然交给 pi 执行（保存、确认框、编辑器都由扩展负责），`status` 只打开面板、不打扰 pi；pi 起草后的评审对话框会带上目标与验收标准（扩展的 `select` 只传标题，正文从 `propose_goal_draft` 的参数里补）。目标状态从会话分支上的 `goal-state` 条目读取（只读的 `get_entries`），所以切换会话、刷新页面、切换分支都能对上；拿不到结构化状态时退回扩展推来的纯文本 widget。
 - **图片**：点输入框左侧的附件按钮选图，也可以直接粘贴（Ctrl+V / 长按粘贴）或把图片拖进页面。附件在发送前显示缩略图，可单张移除；发送后点图片可全屏预览（Esc / 点击关闭）。pi 会自动压缩并按模型能力处理图片，不支持视觉的模型会在 pi 侧报错。
-- **设置（DPI 缩放）**：侧边栏左下角（连接状态右边）的设置按钮打开面板，拖动「界面缩放」滑轨（80%–200%，默认 100%）缩放整个界面——字号、间距、圆角、图标、输入框、图片一起按比例变化（实现上改 `html` 的根字号，CSS 尺寸全部用 `rem`），相当于系统 DPI 缩放。比例保存在本机 localStorage；旧版的「字体大小（px）」会自动换算成对应比例。手机上侧边栏是抽屉，先点左上角 ☰ 打开它。
-- **手机输入**：软键盘弹出时页面高度跟随可视视口收缩（`interactive-widget=resizes-content`，并以 `visualViewport` 兼容旧浏览器），输入框不会被键盘盖住；点击输入框周围的空白区域也会聚焦输入框（`pointerdown` 就抢焦点，光标落到末尾）。手机上不自动聚焦输入框、键盘弹着时也不自动进全屏——这两件事都会在软键盘打开的瞬间改布局/视口，安卓上会变成「键盘弹出来了，但没有光标、也打不进字」。视口高度只在真的变了才重写（键盘动画一帧一个 resize，反复重排会晃断输入法连接），焦点要是被别的东西悄悄抢走，下一帧会自动抢回来。
-- **全屏**：右上角全屏按钮切换全屏（Fullscreen API，`navigationUI: "hide"`，全屏时按钮高亮、图标变成「收起」）。进入页面会自动请求一次全屏：浏览器要求 `requestFullscreen` 必须由用户手势触发，所以加载时那次几乎必然被拒，代码随后把请求挂到用户的第一次点按 / 按键上重试一次（只试一次，手动退出后不再自动进入）。点在输入框上的手势、以及软键盘已经弹着的时候会跳过自动全屏，留给下一个安全的手势。不支持的浏览器（如 iPhone Safari 对普通元素）不显示这个按钮。
+- **设置（DPI 缩放 / API Key）**：侧边栏左下角（连接状态右边）的设置按钮打开面板。「DeepSeek API Key」可以直接填/换/清（写进 pi 的 `auth.json`，和终端 pi 共用，详情见上面「配置模型凭据」）。拖动「界面缩放」滑轨（80%–200%，默认 100%）缩放整个界面——字号、间距、圆角、图标、输入框、图片一起按比例变化（实现上改 `html` 的根字号，CSS 尺寸全部用 `rem`），相当于系统 DPI 缩放。比例保存在本机 localStorage；旧版的「字体大小（px）」会自动换算成对应比例。手机上侧边栏是抽屉，先点左上角 ☰ 打开它。
+- **手机输入**：软键盘弹出时页面高度跟随可视视口收缩（`interactive-widget=resizes-content`，并以 `visualViewport` 兼容旧浏览器），输入框不会被键盘盖住；点击输入框周围的空白区域也会聚焦输入框（`pointerdown` 就抢焦点，光标落到末尾）。手机上不自动聚焦输入框，页面也不会自动进全屏——这两件事都会在软键盘打开的瞬间改布局/视口，安卓上会变成「键盘弹出来了，但没有光标、也打不进字」。视口高度只在真的变了才重写（键盘动画一帧一个 resize，反复重排会晃断输入法连接），焦点要是被别的东西悄悄抢走，下一帧会自动抢回来。
+- **全屏**：右上角全屏按钮手动切换全屏（Fullscreen API，`navigationUI: "hide"`，全屏时按钮高亮、图标变成「收起」）。进页面不自动请求全屏，点击 / 按键等普通手势也不会触发，只有这个按钮能进入——自动全屏会改布局和视口高度，撞上软键盘的打开动画，安卓上容易出现「键盘弹出来了，但没有光标、也打不进字」。不支持的浏览器（如 iPhone Safari 对普通元素）不显示这个按钮。
 - **扩展交互**：扩展的 `select` / `confirm` / `input` / `editor` 会弹成真正的对话框（选项列表、确认、单行输入、多行编辑器），回答按 RPC 协议发回 pi；Esc / 点击遮罩 / 取消按钮 / ✕ 都是「取消」。多个请求会排队依次弹出；同一个会话在多个页面打开时，一处回答后其它页面的对话框会自动关掉。`notify`（按 info / warning / error 着色）、`setStatus`、`setTitle`、`setWidget`（输入框上方 / 下方的只读块）、`set_editor_text`（把文字填进输入框）也是生效的。
 - **刷新 / 断线重连**：pi 正在生成时刷新页面或切走再回来，新页面会立即恢复「生成中」，并回放已经收到的半截回复，后续增量继续追加。服务端在 `bridge_snapshot` 里重建当前 assistant 消息（pi 的 `get_messages` 只包含已完成的消息，`message_update` 只有增量）。如果 pi 此刻正在等一个扩展交互回答，快照里也会带上它，新页面把这个对话框重新弹出来（否则 pi 会一直停着等一个已经不存在的页面）。
 - **关掉页面再打开**：client id 存在 `localStorage`，关掉标签页不会丢，重新打开会接回原来那个还在跑的 pi 进程，同样恢复「生成中」和半截回复（这一点和刷新一致）。
@@ -132,13 +139,13 @@ node server.js --pi-args "--provider deepseek --model deepseek-flash"
 
 ## 安全说明
 
-服务本身**没有鉴权**，而 pi 拥有执行 shell 命令、读写文件的权限。默认只绑定 `127.0.0.1`。要从手机或别的机器访问，请走 `ssh -L` 端口转发或带认证的反向代理，不要把端口直接暴露到公网或不可信局域网。
+设置面板里保存的 API Key 写在服务器本地的 pi 凭据文件 `~/.pi/agent/auth.json`（权限 0600，和终端 pi 共用），接口只回打码后的值，不会把明文发回浏览器。但服务本身**没有鉴权**，而 pi 拥有执行 shell 命令、读写文件的权限。默认只绑定 `127.0.0.1`。要从手机或别的机器访问，请走 `ssh -L` 端口转发或带认证的反向代理，不要把端口直接暴露到公网或不可信局域网。
 
 ## 测试
 
 ```bash
 npm install        # 只安装 jsdom（测试用）
-npm test           # thinking-render + process-fold + history-render + image-attach + settings-font + mobile-input + slash-commands + goal + model-picker + delete-session + reconnect + reopen + fast-load + fullscreen + extension-ui + bootstrap + ui-smoke
+npm test           # thinking-render + process-fold + history-render + image-attach + settings-font + settings-key + provider-key + mobile-input + slash-commands + goal + model-picker + delete-session + reconnect + reopen + fast-load + fullscreen + extension-ui + bootstrap + ui-smoke
 ```
 
 除最后一项外，其余测试都用桩，不调用模型：
@@ -157,8 +164,10 @@ npm test           # thinking-render + process-fold + history-render + image-att
 - `test/reconnect.mjs`：真实 server + 流式假 pi，验证刷新页面后恢复「生成中」、回放半截回复、后续增量继续追加且不重复；
 - `test/reopen.mjs`：同上，但模拟**关掉标签页**（sessionStorage 丢失、只剩 localStorage）再打开：接回同一个 pi 进程、侧边栏「运行中」标记、另一个浏览器点运行中的会话接管进程、结束后标记消失、多标签页仍各自独立。
 - `test/fast-load.mjs`：进入历史会话的速度回归——服务端预热的 pi 进程会被第一个标签页接管、接管后自动补一个替身（假 pi 模拟 1.5s 冷启动，用耗时判断走没走预热池；`PI_WEB_PREWARM=0` 时回到冷启动）；会话列表摘要有缓存，但文件修改 / 删除后必须失效。
-- `test/fullscreen.mjs`：全屏（stub 的 Fullscreen API）——支持时按钮出现、进页自动请求一次且被拒也不报错、首次 click 重试成功并同步按钮状态、点输入框不抢全屏、只自动一次、手动退出后不再自动进入、不支持全屏的浏览器隐藏按钮且不请求。
+- `test/fullscreen.mjs`：全屏（stub 的 Fullscreen API）——支持时按钮出现、进页不自动请求、普通点击 / 按键不触发、点按钮进入并同步按钮状态、点按钮退出、退出后普通点击也不自动进入、不支持全屏的浏览器隐藏按钮且不请求。
 - `test/extension-ui.mjs`：扩展交互（真实 server + 假 pi 的 `FAKE_PI_UI` 模式）——`notify` 着色、`setWidget` 上下两块、`set_editor_text` 填输入框；`select` 的选项渲染 / ↑↓ 焦点 / 数字键选择、`confirm` 的确认按钮、`input` 的 Enter、`editor` 的 prefill 与 Ctrl+Enter，并把 value / confirmed 原样送回 pi；Esc / 遮罩 / 取消按钮 / ✕ 都回 `cancelled`；刷新接管时未回答的请求从 `bridge_snapshot` 重放，回答后旧页面的对话框自动关闭且重连不再弹。
+- `test/settings-key.mjs`：设置面板里的 DeepSeek API Key（未配置状态、保存后打码并清空输入框、空值不发请求、回车保存、清除要确认、识别「来自环境变量」、保存失败保留输入）；
+- `test/provider-key.mjs`：真实 server + 假 pi 的 API Key 端到端（写进 `auth.json` 且格式被 `pi auth print-api-key` 认可、权限 0600、首尾空白裁剪、响应与 GET 都不含明文、其它 provider 凭据不被覆盖、空对话标签页保存后进程被换掉、清除只删 deepseek、未知 provider / 非字符串 / 超长 / 坏 JSON 全部 400）；
 - `test/bootstrap.mjs`：`./piweb.sh install` 的幂等逻辑（`--dry-run` 不执行安装、`PI_WEB_PLUGINS_FILE` 里注释 / 空行 / 空白被忽略、已装的报「已安装」、没装过的报「将安装」、`--no-plugins` / `--no-pi` 各自生效、未知参数报错、缺 pi 时只提议安装不联网）。
 
 `test/ui-smoke.mjs` 会启动真实 server 和真实 `pi` 进程，在 jsdom 里加载页面并驱动 UI，覆盖：
@@ -188,7 +197,7 @@ npm test           # thinking-render + process-fold + history-render + image-att
 - [x] 图片：粘贴 / 拖拽 / 选择文件，缩略图预览、全屏查看，图片随 `prompt` 一起发给 pi
 - [x] 设置面板：界面缩放滑轨（80%–200% DPI 缩放，持久化到 localStorage）
 - [x] 桌面布局可用；≤820px 时侧栏变抽屉
-- [x] 全屏：右上角按钮切换 + 进页自动请求（受限时退化为首次手势进入）
+- [x] 全屏：右上角按钮手动切换（不自动进入）
 - [x] 会话删除（侧边栏 ✕ + 确认框，`DELETE /api/sessions`，运行中的会话不可删）
 - [x] 扩展交互弹窗（select / confirm / input / editor，刷新后重放未回答的请求）+ `notify` / `setStatus` / `setTitle` / `setWidget` / `set_editor_text`
 - [x] `/goal`（pi-agent-goal 扩展）：目标面板（新建 / 详情 / 操作）、输入框上方的目标条、评审对话框显示草案正文
@@ -230,6 +239,8 @@ pi-web/
     ├── history-render.mjs # 长历史会话切换时的布局读取次数
     ├── image-attach.mjs
     ├── settings-font.mjs
+    ├── settings-key.mjs # 设置面板里的 DeepSeek API Key
+    ├── provider-key.mjs # API Key 落盘 / 注入 / 清除
     ├── mobile-input.mjs
     ├── slash-commands.mjs # / 指令菜单与自动补全
     ├── goal.mjs          # /goal 目标面板与目标条
@@ -238,7 +249,7 @@ pi-web/
     ├── reconnect.mjs
     ├── reopen.mjs       # 关掉标签页再打开还能接回同一个 pi 进程
     ├── fast-load.mjs    # 预热进程复用 / 会话摘要缓存失效
-    ├── fullscreen.mjs   # 全屏按钮 / 自动进入 / 授权限制兜底
+    ├── fullscreen.mjs   # 全屏按钮（仅手动，不自动进入）
     ├── extension-ui.mjs # 扩展交互弹窗 / 刷新后重放
     ├── bootstrap.mjs    # piweb.sh install 初始化 / 插件幂等
     └── ui-smoke.mjs     # jsdom + 真实 pi 的端到端冒烟测试

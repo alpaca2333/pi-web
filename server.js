@@ -54,12 +54,149 @@ const EXTRA_PI_ARGS = (options["pi-args"] || process.env.PI_WEB_PI_ARGS || "")
 	.filter(Boolean);
 
 const SESSIONS_ROOT = process.env.PI_WEB_SESSION_DIR || path.join(os.homedir(), ".pi", "agent", "sessions");
-// 自定义会话根目录时要同步告诉 pi，否则服务端按 PI_WEB_SESSION_DIR 列目录、
-// 而 pi 仍往 ~/.pi/agent/sessions 写，测试/隔离环境下会污染真实会话列表。
-const PI_ENV = process.env.PI_WEB_SESSION_DIR
-	? { ...process.env, PI_CODING_AGENT_SESSION_DIR: SESSIONS_ROOT }
-	: process.env;
 const IDLE_TIMEOUT_MS = Number(process.env.PI_WEB_IDLE_MS || 30 * 60 * 1000);
+
+// ---------------------------------------------------------------------------
+// 供应商 API Key（设置面板里填的那个）
+//
+// 直接写进 pi 自己的凭据文件 auth.json（和终端里的 pi 共用），而不是靠环境变量：
+// pi 的凭据解析是「auth.json 里有这条凭据就只用它，环境变量只在这条不存在时才看」，
+// 所以只注入 DEEPSEEK_API_KEY 会被用户以前 `pi auth login` 存下的 key 盖掉。
+// 写成 {"type":"api_key","key":"..."} 和 pi 自己保存的格式一致，pi 和 pi-web 都认。
+// 文件权限保持 0600，其它 provider 的凭据原样保留。
+// ---------------------------------------------------------------------------
+
+const AGENT_DIR = (() => {
+	const extra = EXTRA_PI_ARGS;
+	const index = extra.findIndex((arg) => arg === "--agent-dir");
+	if (index !== -1 && extra[index + 1]) return path.resolve(extra[index + 1]);
+	const inline = extra.find((arg) => arg.startsWith("--agent-dir="));
+	if (inline) return path.resolve(inline.slice("--agent-dir=".length));
+	return process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
+})();
+const AUTH_FILE = path.join(AGENT_DIR, "auth.json");
+
+// 只认这些供应商：键名是设置面板里的 provider，值是 pi 认的环境变量名（用于状态提示）
+const PROVIDER_ENV = {
+	deepseek: "DEEPSEEK_API_KEY",
+	anthropic: "ANTHROPIC_API_KEY",
+	openai: "OPENAI_API_KEY",
+	gemini: "GEMINI_API_KEY",
+	openrouter: "OPENROUTER_API_KEY",
+};
+const MAX_KEY_LENGTH = 4096;
+
+/** 读 auth.json；文件不存在 = 空对象，内容坏了就抛错（别把别人的凭据覆盖掉） */
+async function readAuthFile() {
+	let raw;
+	try {
+		raw = await fs.readFile(AUTH_FILE, "utf8");
+	} catch (err) {
+		if (err.code === "ENOENT") return {};
+		throw new Error(`cannot read ${AUTH_FILE}: ${err.message}`);
+	}
+	if (!raw.trim()) return {};
+	let parsed;
+	try {
+		parsed = JSON.parse(raw);
+	} catch (err) {
+		throw new Error(`auth.json is not valid JSON (${err.message})`);
+	}
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+		throw new Error("auth.json is not a JSON object");
+	}
+	return parsed;
+}
+
+/** 原子写回 auth.json：临时文件 0600 + rename，保留其它 provider */
+async function writeAuthFile(data) {
+	let target = AUTH_FILE;
+	// 有人把 auth.json 做成软链时写到真实文件上，别把软链替换掉
+	target = await fs.realpath(AUTH_FILE).catch(() => AUTH_FILE);
+	await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+	const tmp = `${target}.${process.pid}.tmp`;
+	await fs.writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+	await fs.chmod(tmp, 0o600).catch(() => {});
+	await fs.rename(tmp, target);
+	// rename 会保留临时文件的 0600，这里只是兜底（有些文件系统不认 mode）
+	await fs.chmod(target, 0o600).catch(() => {});
+	log(`wrote provider credentials to ${target}`);
+}
+
+/** 只露出首尾，够用户确认「填的是哪一把」而不会把 key 回传给浏览器 */
+function maskKey(key) {
+	if (!key) return "";
+	if (key.length <= 12) return "••••";
+	return `${key.slice(0, 4)}…${key.slice(-4)}`;
+}
+
+/**
+ * 当前这个 provider 用的是什么凭据：
+ *   source=pi  → auth.json 里有（设置面板写的、或终端 pi auth login 存的）
+ *   source=env → 只有环境变量
+ * pi 的规则是「auth.json 里有就只用它」，所以两者同时存在时以 pi 的为准。
+ */
+function providerKeyStatus(provider, auth = {}) {
+	const envVar = PROVIDER_ENV[provider];
+	const credential = auth[provider];
+	const stored = credential && credential.type === "api_key" && typeof credential.key === "string"
+		? credential.key
+		: "";
+	const fromEnv = process.env[envVar] || "";
+	return {
+		provider,
+		envVar,
+		authFile: AUTH_FILE,
+		configured: Boolean(stored || fromEnv),
+		source: stored ? "pi" : fromEnv ? "env" : null,
+		masked: maskKey(stored || fromEnv),
+		// 有 auth.json 凭据时，环境变量会被 pi 忽略——前端据此提示
+		envIgnored: Boolean(stored && fromEnv),
+	};
+}
+
+/** 给 pi 子进程用的环境变量：继承 server 的，会话目录跟 PI_WEB_SESSION_DIR 对齐 */
+function piEnv() {
+	const env = { ...process.env };
+	// 自定义会话根目录时要同步告诉 pi，否则服务端按 PI_WEB_SESSION_DIR 列目录、
+	// 而 pi 仍往 ~/.pi/agent/sessions 写，测试/隔离环境下会污染真实会话列表。
+	if (process.env.PI_WEB_SESSION_DIR) env.PI_CODING_AGENT_SESSION_DIR = SESSIONS_ROOT;
+	return env;
+}
+
+/**
+ * key 改完之后让新进程用上新值：
+ * - 正在跑的 run 不动（不能为了换 key 打断生成），结束后它自己会退出；
+ * - 已开过会话的标签页也不动（免得把当前对话丢掉），提示用户新开标签页；
+ * - 发起请求的那个标签页，如果还是空对话（没在跑、也没会话文件），直接重启它的进程；
+ * - 预热池清空重开，下一个标签页拿到的一定是新 key。
+ * 返回 { restarted, applied }：applied 表示「当前这个标签页已经用上新 key」。
+ */
+function applyProviderKeys(requesterId = null) {
+	let restarted = 0;
+	let applied = false;
+	const bridge = requesterId ? bridges.get(requesterId) : null;
+	if (bridge && !bridge.running && !bridge.sessionFile) {
+		log(`restarting idle pi process after API key change (client ${requesterId.slice(0, 8)})`);
+		// 先摘掉再停：浏览器重连时拿到的是新进程（旧事件流主动结束，让 EventSource 自动重连）
+		bridges.delete(requesterId);
+		for (const res of [...bridge.subscribers]) {
+			try {
+				res.end();
+			} catch {
+				/* ignore */
+			}
+		}
+		bridge.subscribers.clear();
+		bridge.stop();
+		restarted = 1;
+		applied = true;
+	}
+	for (const warm of [...warmBridges]) warm.stop();
+	warmBridges.length = 0;
+	scheduleWarm(0);
+	return { restarted, applied };
+}
 
 // Commands the browser is allowed to send. Deliberately excludes `bash` and
 // anything that writes files outside the session.
@@ -280,7 +417,7 @@ class Bridge {
 		log(`spawn ${PI_BIN} ${args.join(" ")} (cwd=${WORKDIR}, client=${this.clientId.slice(0, 8)})`);
 		const proc = spawn(PI_BIN, args, {
 			cwd: WORKDIR,
-			env: PI_ENV,
+			env: piEnv(),
 			stdio: ["pipe", "pipe", "pipe"],
 		});
 		this.proc = proc;
@@ -1011,6 +1148,72 @@ const server = http.createServer(async (req, res) => {
 			return;
 		}
 
+		if (req.method === "GET" && pathname === "/api/settings/keys") {
+			let auth;
+			try {
+				auth = await readAuthFile();
+			} catch (err) {
+				sendJson(res, 500, { error: err.message });
+				return;
+			}
+			const providers = {};
+			for (const provider of Object.keys(PROVIDER_ENV)) providers[provider] = providerKeyStatus(provider, auth);
+			sendJson(res, 200, { authFile: AUTH_FILE, providers });
+			return;
+		}
+
+		// 保存 / 清空某个供应商的 API Key：空字符串（或只有空白）= 清除。
+		// 存盘后会把还没归属客户端、也没开过会话的 pi 进程重启，让新 key 立刻生效。
+		if (req.method === "POST" && pathname === "/api/settings/keys") {
+			let body;
+			try {
+				body = JSON.parse((await readBody(req, 16 * 1024)) || "{}");
+			} catch (err) {
+				sendJson(res, 400, { error: err.message === "request body too large" ? err.message : "invalid JSON body" });
+				return;
+			}
+			const provider = typeof body.provider === "string" ? body.provider : "";
+			if (!PROVIDER_ENV[provider]) {
+				sendJson(res, 400, { error: `unknown provider: ${provider || "(missing)"}` });
+				return;
+			}
+			if (body.key !== undefined && typeof body.key !== "string") {
+				sendJson(res, 400, { error: "key must be a string" });
+				return;
+			}
+			const key = (body.key ?? "").trim();
+			if (key.length > MAX_KEY_LENGTH) {
+				sendJson(res, 400, { error: `key is too long (max ${MAX_KEY_LENGTH} chars)` });
+				return;
+			}
+			let auth;
+			try {
+				auth = await readAuthFile();
+			} catch (err) {
+				// auth.json 坏了就先别动它，否则会把别的 provider 的凭据一起冲掉
+				sendJson(res, 500, { error: err.message });
+				return;
+			}
+			if (key) {
+				// 保留原来的 env 覆盖字段（有的用户用 {"key":"${VAR}","env":{...}} 的写法）
+				const previous = auth[provider];
+				auth[provider] = { ...(previous && typeof previous === "object" ? previous : {}), type: "api_key", key };
+			} else {
+				delete auth[provider];
+			}
+			try {
+				await writeAuthFile(auth);
+			} catch (err) {
+				sendJson(res, 500, { error: `cannot write ${AUTH_FILE}: ${err.message}` });
+				return;
+			}
+			const restarted = applyProviderKeys(url.searchParams.get("client"));
+			const status = providerKeyStatus(provider, auth);
+			log(`provider key ${key ? "set" : "cleared"}: ${provider} (source=${status.source || "none"}, ${AUTH_FILE})`);
+			sendJson(res, 200, { ok: true, ...restarted, status });
+			return;
+		}
+
 		if (req.method === "POST" && pathname === "/api/command") {
 			const clientId = url.searchParams.get("client");
 			if (!validClientId(clientId)) {
@@ -1102,6 +1305,14 @@ const server = http.createServer(async (req, res) => {
 		else res.end();
 	}
 });
+
+// 启动时看一眼凭据文件：只为了在日志里说清楚用的是哪个文件，读不到也不影响启动
+readAuthFile()
+	.then((auth) => {
+		const providers = Object.keys(PROVIDER_ENV).filter((provider) => providerKeyStatus(provider, auth).source === "pi");
+		if (providers.length) log(`provider credentials from ${AUTH_FILE}: ${providers.join(", ")}`);
+	})
+	.catch((err) => log(`cannot read ${AUTH_FILE}: ${err.message}`));
 
 server.listen(PORT, HOST, () => {
 	log(`pi-web listening on http://${HOST}:${PORT}`);

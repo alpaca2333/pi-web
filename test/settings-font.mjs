@@ -72,6 +72,14 @@ async function boot(storage) {
 		const url = typeof input === "string" ? input : input.url;
 		if (url.startsWith("/api/info")) return { ok: true, json: async () => ({ cwd: "/tmp/project" }) };
 		if (url.startsWith("/api/sessions")) return { ok: true, json: async () => ({ sessions: [] }) };
+		if (url.startsWith("/api/settings/keys")) {
+			return {
+				ok: true,
+				json: async () => ({
+					providers: { deepseek: { provider: "deepseek", envVar: "DEEPSEEK_API_KEY", configured: false, source: null, masked: "" } },
+				}),
+			};
+		}
 		if (url.startsWith("/api/command")) {
 			const body = JSON.parse(init.body || "{}");
 			return { ok: true, json: async () => ({ data: RPC[body.type] ?? null }) };
