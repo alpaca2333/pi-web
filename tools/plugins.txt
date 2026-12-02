@@ -1,0 +1,10 @@
+# pi-web 初始化时一起安装的 pi 插件 / Pi Packages
+#
+# 一行一个，写法与 `pi install <source>` 一致（npm: / git: / https:// / 本地路径）。
+# `./piweb.sh install` 和首次 `./piweb.sh start` 会补齐这里缺的包；
+# 装好后记在 pi 的 settings.json（默认用户级 ~/.pi/agent/settings.json，
+# 设 PI_WEB_PLUGIN_SCOPE=local 则写项目里的 .pi/settings.json）。
+#
+# 版本可以钉住：npm:pi-agent-goal@1.2.3
+npm:pi-agent-goal
+npm:@bytetrue/pi-web-search

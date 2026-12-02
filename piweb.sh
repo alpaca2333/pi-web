@@ -2,6 +2,7 @@
 #
 # pi-web 后台启动脚本（Termux / Linux / macOS 通用）
 #
+#   ./piweb.sh install          初始化：npm 依赖 + pi CLI + tools/plugins.txt 里的插件（可重复跑）
 #   ./piweb.sh start            后台启动（已在运行就直接报告，不会起第二份）
 #   ./piweb.sh start --replace  先清掉本目录手动启动的旧 node server.js 再启动
 #   ./piweb.sh stop             停止（SIGTERM，5 秒后仍在就 SIGKILL）
@@ -16,6 +17,10 @@
 # 环境变量：PI_WEB_PORT / PI_WEB_HOST（与 server.js 一致）
 #           PI_WEB_STATE_DIR   pid 与日志目录，默认 ~/.local/state/pi-web
 #           PI_WEB_NO_WAKELOCK=1  不申请 Termux 唤醒锁（默认申请，避免息屏被杀）
+#           PI_WEB_NO_BOOTSTRAP=1 start/run 时不再自动补装 pi 和插件
+#           PI_WEB_PI_PKG      pi 的 npm 包名，默认 @earendil-works/pi-coding-agent
+#           PI_WEB_PLUGINS_FILE  插件清单，默认 tools/plugins.txt
+#           PI_WEB_PLUGIN_SCOPE=local  插件装进项目 .pi/settings.json（默认用户级）
 
 set -uo pipefail
 
@@ -27,6 +32,10 @@ LOG_FILE="$STATE_DIR/piweb.log"
 MAX_LOG_BYTES=$((5 * 1024 * 1024))
 WAIT_START_SECONDS=10
 WAIT_STOP_SECONDS=5
+
+PLUGIN_LIST_FILE="${PI_WEB_PLUGINS_FILE:-$APP_DIR/tools/plugins.txt}"
+PI_NPM_PKG="${PI_WEB_PI_PKG:-@earendil-works/pi-coding-agent}"
+PLUGIN_SCOPE="${PI_WEB_PLUGIN_SCOPE:-user}"
 
 # ---------------------------------------------------------------- 小工具
 
@@ -44,6 +53,32 @@ die() { err "$*"; exit 1; }
 need_node() {
 	[ -n "$NODE_BIN" ] || die "找不到 node：请先安装 Node.js >= 20"
 	[ -f "$APP_DIR/server.js" ] || die "找不到 $APP_DIR/server.js（脚本要放在 pi-web 目录里）"
+}
+
+need_npm() {
+	NPM_BIN="${PI_WEB_NPM:-$(command -v npm || true)}"
+	[ -n "$NPM_BIN" ] || die "找不到 npm：Node.js 装好后一般会自带（Termux：pkg install nodejs）"
+}
+
+# 解析 pi 可执行文件（PI_BIN 与 server.js 的 --pi 一致）
+resolve_pi() {
+	PI_CLI="${PI_BIN:-$(command -v pi 2>/dev/null || true)}"
+	[ -n "$PI_CLI" ] && [ -x "$PI_CLI" ]
+}
+
+strip_ansi() { sed $'s/\033\\[[0-9;]*m//g'; }
+
+# 插件清单：去注释、空行、首尾空白
+plugin_list() {
+	[ -f "$PLUGIN_LIST_FILE" ] || return 0
+	sed 's/#.*$//' "$PLUGIN_LIST_FILE" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$'
+}
+
+# pi list 里的源是否已安装（两栏输出里源那一行去掉缩进后精确匹配）
+plugin_installed() {
+	resolve_pi || return 1
+	"$PI_CLI" list 2>/dev/null | strip_ansi \
+		| sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -Fxq -- "$1"
 }
 
 # 从传给 server.js 的参数里取出 --port / --host（没给就用环境变量/默认值）
@@ -171,8 +206,139 @@ rotate_log() {
 
 # ---------------------------------------------------------------- 子命令
 
+# ---------------------------------------------------------------- 初始化
+
+# 装 npm 依赖（jsdom，测试用）+ pi CLI + 插件清单里的包。可重复跑，已装的直接跳过。
+cmd_install() {
+	need_node
+
+	local dry=0 want_pi=1 want_plugins=1 i arg
+	for ((i = 0; i < ${#INSTALL_ARGS[@]}; i++)); do
+		arg="${INSTALL_ARGS[$i]}"
+		case "$arg" in
+			--dry-run|-n) dry=1 ;;
+			--no-pi) want_pi=0 ;;
+			--no-plugins) want_plugins=0 ;;
+			*) die "install 不认识参数：$arg（可用：--dry-run --no-pi --no-plugins）" ;;
+		esac
+	done
+
+	local node_ver major
+	node_ver="$("$NODE_BIN" -v 2>/dev/null)"
+	major="$("$NODE_BIN" -p 'process.versions.node.split(".")[0]' 2>/dev/null)"
+	case "$major" in
+		''|*[!0-9]*) warn "读不到 Node 版本（$node_ver），跳过版本检查" ;;
+		*) [ "$major" -ge 20 ] || die "Node 版本太低（$node_ver）：pi 和 pi-web 都需要 >= 20" ;;
+	esac
+	ok "Node $node_ver"
+
+	# 1) 项目的 npm 依赖（只有测试用的 jsdom，运行本身零依赖）
+	need_npm
+	if [ -d "$APP_DIR/node_modules/jsdom" ]; then
+		dim "npm 依赖已就绪（node_modules/jsdom）"
+	else
+		say "安装 npm 依赖…"
+		if [ "$dry" -eq 0 ]; then
+			(cd "$APP_DIR" && "$NPM_BIN" install --no-audit --no-fund) || die "npm install 失败"
+			ok "npm 依赖已安装"
+		fi
+	fi
+
+	# 2) pi CLI
+	if [ "$want_pi" -eq 1 ]; then
+		if resolve_pi; then
+			ok "pi 已安装：$("$PI_CLI" --version 2>/dev/null | head -n1)（$PI_CLI）"
+		elif [ "$dry" -eq 1 ]; then
+			say "将安装 pi CLI：npm i -g $PI_NPM_PKG"
+		else
+			say "安装 pi CLI（npm i -g $PI_NPM_PKG）…"
+			"$NPM_BIN" install -g "$PI_NPM_PKG" --no-audit --no-fund \
+				|| die "pi 安装失败（可重试，或手动：npm i -g $PI_NPM_PKG）"
+			resolve_pi || die "装完了还是找不到 pi：检查 npm 全局 bin 目录是否在 PATH 里"
+			ok "pi $("$PI_CLI" --version 2>/dev/null | head -n1) 已安装"
+		fi
+	fi
+
+	# 3) 插件（pi install 会写进 pi 的 settings.json，重复装同一个源是幂等的）
+	local failed=0 total=0 pi_ok=0 src cmd
+	if [ "$want_plugins" -eq 1 ]; then
+		resolve_pi && pi_ok=1
+		if [ "$pi_ok" -eq 0 ] && [ "$dry" -eq 0 ]; then
+			die "没有 pi，无法装插件（先装 pi：npm i -g $PI_NPM_PKG）"
+		fi
+		while IFS= read -r src; do
+			[ -n "$src" ] || continue
+			total=$((total + 1))
+			if [ "$pi_ok" -eq 1 ] && plugin_installed "$src"; then
+				dim "插件已安装：$src"
+				continue
+			fi
+			if [ "$dry" -eq 1 ]; then
+				if [ "$pi_ok" -eq 1 ]; then
+					say "将安装插件：$src"
+				else
+					say "将安装插件：$src（先装好 pi）"
+				fi
+				failed=$((failed + 1))
+				continue
+			fi
+			say "安装插件：$src"
+			cmd=("$PI_CLI" install "$src")
+			[ "$PLUGIN_SCOPE" = "local" ] && cmd+=(-l)
+			if "${cmd[@]}"; then
+				ok "插件已安装：$src"
+			else
+				err "插件安装失败：$src"
+				failed=$((failed + 1))
+			fi
+		done <<< "$(plugin_list)"
+		[ "$total" -eq 0 ] && dim "插件清单为空：$PLUGIN_LIST_FILE"
+	fi
+
+	say ""
+	if [ "$dry" -eq 1 ]; then
+		dim "（--dry-run：以上命令都没有真的执行）"
+		return 0
+	fi
+	if [ "$failed" -gt 0 ]; then
+		err "有 $failed 个包没装上（网络或包名问题），其余已完成"
+		return 1
+	fi
+
+	# 4) 凭据提示（pi-web 不存密钥，完全用 pi 自己的配置）
+	if [ -f "$HOME/.pi/agent/auth.json" ] \
+		|| [ -n "${DEEPSEEK_API_KEY:-}${ANTHROPIC_API_KEY:-}${OPENAI_API_KEY:-}${GEMINI_API_KEY:-}${OPENROUTER_API_KEY:-}" ]; then
+		ok "已有模型凭据"
+	else
+		warn "还没有模型凭据：终端里跑一次 pi 选模型/登录，或启动时用 DEEPSEEK_API_KEY 等环境变量"
+	fi
+
+	ok "初始化完成"
+	dim "启动：$0 start      前台调试：$0 run      查插件：pi list"
+}
+
+# start / run 前补装缺失的 pi 和插件（幂等；PI_WEB_NO_BOOTSTRAP=1 关掉）
+ensure_bootstrap() {
+	[ "${PI_WEB_NO_BOOTSTRAP:-0}" = "1" ] && return 0
+
+	local missing="" src
+	resolve_pi || missing="pi CLI"
+	if [ -z "$missing" ] && [ -f "$PLUGIN_LIST_FILE" ]; then
+		while IFS= read -r src; do
+			[ -n "$src" ] || continue
+			if ! plugin_installed "$src"; then missing="插件 $src"; break; fi
+		done <<< "$(plugin_list)"
+	fi
+	[ -z "$missing" ] && return 0
+
+	warn "缺少 $missing，先跑一遍初始化（PI_WEB_NO_BOOTSTRAP=1 可跳过）"
+	INSTALL_ARGS=()
+	cmd_install || { err "初始化失败，手动重试：$0 install"; return 1; }
+}
+
 cmd_start() {
 	need_node
+	ensure_bootstrap || return 1
 	mkdir -p "$STATE_DIR"
 
 	local pid
@@ -362,6 +528,7 @@ cmd_logs() {
 
 cmd_run() {
 	need_node
+	ensure_bootstrap || return 1
 	cd "$APP_DIR" || die "无法进入 $APP_DIR"
 	exec "$NODE_BIN" server.js "${SERVER_ARGS[@]}"
 }
@@ -378,11 +545,14 @@ shift 2>/dev/null || true
 
 REPLACE=0
 SERVER_ARGS=()
+INSTALL_ARGS=()
 for arg in "$@"; do
 	case "$arg" in
 		--replace|-r) REPLACE=1 ;;
 		-h|--help|help) usage; exit 0 ;;
-		*) SERVER_ARGS+=("$arg") ;;
+		*)
+			if [ "$CMD" = "install" ]; then INSTALL_ARGS+=("$arg"); else SERVER_ARGS+=("$arg"); fi
+			;;
 	esac
 done
 
@@ -390,6 +560,7 @@ PORT="$(arg_value port "${PI_WEB_PORT:-4399}")"
 HOST="$(arg_value host "${PI_WEB_HOST:-127.0.0.1}")"
 
 case "$CMD" in
+	install|setup) cmd_install ;;
 	start) cmd_start ;;
 	stop) cmd_stop ;;
 	restart) cmd_restart ;;

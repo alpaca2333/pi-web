@@ -24,8 +24,30 @@ pi --mode rpc  ← 每个浏览器标签页一个进程，使用 pi 自己的模
 
 ## 环境要求
 
-- Node.js >= 20（开发时使用 v26）
-- 已安装并配置好模型的 `pi` CLI（`pi --version`，以及至少一个可用的 provider/凭据）
+- Node.js >= 20（开发时使用 v26），npm 随 Node 一起安装
+- curl（可选，`./piweb.sh status` 用它读 `/api/info`）
+
+**pi CLI 和插件不用自己装**：`./piweb.sh install` 会一次搞定（见下面的「初始化」）。
+
+## 初始化
+
+刚 clone 下来跑一次这个就够了，重复跑是幂等的（已装的全部跳过）：
+
+```bash
+cd pi-web
+./piweb.sh install          # 或 npm run setup
+```
+
+它做四件事：
+
+1. 检查 Node >= 20，`npm install` 装测试用的 `jsdom`；
+2. 没有 `pi` 就 `npm i -g @earendil-works/pi-coding-agent`（已装则报版本号）；
+3. 按 `tools/plugins.txt` 补齐插件（默认 `npm:pi-agent-goal`、`npm:@bytetrue/pi-web-search`），`pi list` 里已有的跳过；
+4. 检查模型凭据，缺了就提示怎么配。
+
+只要插件不想装，把 `tools/plugins.txt` 里对应行删掉/注释掉再跑一次；临时跳过某一堆用 `./piweb.sh install --no-plugins`（另有 `--no-pi`、`--dry-run`）。
+
+`./piweb.sh start` / `run` 启动前也会自动检查一遍，发现缺 `pi` 或插件就先把初始化补上（`PI_WEB_NO_BOOTSTRAP=1` 可以关掉这个行为）。也可以直接用 `node server.js` 跑，此时依赖、pi、插件都需要自己准备好。
 
 ### 配置模型凭据
 
@@ -45,10 +67,17 @@ DEEPSEEK_API_KEY=... node server.js
 
 ```bash
 cd pi-web
-node server.js                 # 默认 http://127.0.0.1:4399
+./piweb.sh install            # 首次：装 npm 依赖 + pi CLI + 插件
+./piweb.sh start              # 后台启动，默认 http://127.0.0.1:4399
 ```
 
 然后浏览器打开 <http://127.0.0.1:4399>。工作目录默认为启动 `node server.js` 时所在的目录，也就是 pi 看到并操作的项目目录。
+
+也可以前台跑：
+
+```bash
+node server.js                 # 默认 http://127.0.0.1:4399
+```
 
 ```bash
 # 常用参数
@@ -72,6 +101,10 @@ node server.js --pi-args "--provider deepseek --model deepseek-flash"
 | — | `PI_WEB_MAX_IMAGES` | `8` | 单条消息最多附带的图片数 |
 | — | `PI_WEB_MAX_IMAGES_TOTAL_MB` | `24` | 单条消息图片总大小上限 |
 | — | `PI_WEB_MAX_BODY_MB` | `40` | `/api/command` 请求体上限（base64 会膨胀，需大于图片上限） |
+| — | `PI_WEB_PI_PKG` | `@earendil-works/pi-coding-agent` | 初始化时 `npm i -g` 安装的 pi 包名（国内镜像/固定版本时改它） |
+| — | `PI_WEB_PLUGINS_FILE` | `tools/plugins.txt` | 初始化要装的插件清单 |
+| — | `PI_WEB_PLUGIN_SCOPE` | `user` | `local` 时插件写进项目 `.pi/settings.json`（需要 pi 的项目信任 `--approve`） |
+| — | `PI_WEB_NO_BOOTSTRAP` | `0` | 设 `1` 后 `start` / `run` 不再自动补装 pi 和插件 |
 
 ## 使用
 
@@ -105,7 +138,7 @@ node server.js --pi-args "--provider deepseek --model deepseek-flash"
 
 ```bash
 npm install        # 只安装 jsdom（测试用）
-npm test           # thinking-render + process-fold + history-render + image-attach + settings-font + mobile-input + slash-commands + goal + model-picker + delete-session + reconnect + reopen + fast-load + fullscreen + extension-ui + ui-smoke
+npm test           # thinking-render + process-fold + history-render + image-attach + settings-font + mobile-input + slash-commands + goal + model-picker + delete-session + reconnect + reopen + fast-load + fullscreen + extension-ui + bootstrap + ui-smoke
 ```
 
 除最后一项外，其余测试都用桩，不调用模型：
@@ -126,6 +159,7 @@ npm test           # thinking-render + process-fold + history-render + image-att
 - `test/fast-load.mjs`：进入历史会话的速度回归——服务端预热的 pi 进程会被第一个标签页接管、接管后自动补一个替身（假 pi 模拟 1.5s 冷启动，用耗时判断走没走预热池；`PI_WEB_PREWARM=0` 时回到冷启动）；会话列表摘要有缓存，但文件修改 / 删除后必须失效。
 - `test/fullscreen.mjs`：全屏（stub 的 Fullscreen API）——支持时按钮出现、进页自动请求一次且被拒也不报错、首次 click 重试成功并同步按钮状态、点输入框不抢全屏、只自动一次、手动退出后不再自动进入、不支持全屏的浏览器隐藏按钮且不请求。
 - `test/extension-ui.mjs`：扩展交互（真实 server + 假 pi 的 `FAKE_PI_UI` 模式）——`notify` 着色、`setWidget` 上下两块、`set_editor_text` 填输入框；`select` 的选项渲染 / ↑↓ 焦点 / 数字键选择、`confirm` 的确认按钮、`input` 的 Enter、`editor` 的 prefill 与 Ctrl+Enter，并把 value / confirmed 原样送回 pi；Esc / 遮罩 / 取消按钮 / ✕ 都回 `cancelled`；刷新接管时未回答的请求从 `bridge_snapshot` 重放，回答后旧页面的对话框自动关闭且重连不再弹。
+- `test/bootstrap.mjs`：`./piweb.sh install` 的幂等逻辑（`--dry-run` 不执行安装、`PI_WEB_PLUGINS_FILE` 里注释 / 空行 / 空白被忽略、已装的报「已安装」、没装过的报「将安装」、`--no-plugins` / `--no-pi` 各自生效、未知参数报错、缺 pi 时只提议安装不联网）。
 
 `test/ui-smoke.mjs` 会启动真实 server 和真实 `pi` 进程，在 jsdom 里加载页面并驱动 UI，覆盖：
 
@@ -179,7 +213,11 @@ npm test           # thinking-render + process-fold + history-render + image-att
 ```
 pi-web/
 ├── server.js          # HTTP + SSE + pi RPC 桥接
+├── piweb.sh           # install / start / stop / status / logs / run
 ├── package.json
+├── tools/
+│   ├── plugins.txt    # 初始化一起安装的 pi 插件（一行一个源）
+│   └── freeze-probe.sh
 ├── web/
 │   ├── index.html
 │   ├── styles.css
@@ -202,6 +240,7 @@ pi-web/
     ├── fast-load.mjs    # 预热进程复用 / 会话摘要缓存失效
     ├── fullscreen.mjs   # 全屏按钮 / 自动进入 / 授权限制兜底
     ├── extension-ui.mjs # 扩展交互弹窗 / 刷新后重放
+    ├── bootstrap.mjs    # piweb.sh install 初始化 / 插件幂等
     └── ui-smoke.mjs     # jsdom + 真实 pi 的端到端冒烟测试
 ```
 
