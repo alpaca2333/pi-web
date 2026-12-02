@@ -1,2 +1,24 @@
+# dependencies
 node_modules/
+
+# logs & runtime output
 *.log
+npm-debug.log*
+crash.log
+*.pid
+
+# local env / secrets
+.env
+.env.*
+!.env.example
+
+# test artifacts
+coverage/
+.nyc_output/
+
+# editor & OS noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
