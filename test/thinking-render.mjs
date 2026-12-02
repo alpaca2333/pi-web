@@ -121,6 +121,16 @@ async function main() {
 	assert.equal(summary(el).body, THOUGHT_1, "折叠时正文仍在 DOM 里");
 	console.log(`✓ 结束后折叠          open=${el.open} preview="${summary(el).preview}"`);
 
+	// 2b. 折叠缩略视图不再显示「思考过程」标签（靠 CSS 隐藏，语义仍在 DOM 里）
+	const css = await readFile(path.join(projectRoot, "web", "styles.css"), "utf8");
+	assert.match(
+		css,
+		/\.thinking:not\(\[open\]\):not\(\.live\) \.thinking-label\s*\{[^}]*display:\s*none/,
+		"折叠（且非流式）的思考块应隐藏「思考过程」标签",
+	);
+	assert.doesNotMatch(summary(el).preview, /思考过程/, "折叠预览里不应再带「思考过程」前缀");
+	console.log("✓ 缩略视图无标签前缀");
+
 	// 3. 同一轮里第二个思考块再次展开
 	push({ type: "message_update", assistantMessageEvent: { type: "thinking_start", contentIndex: 2 } });
 	push({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 2, delta: THOUGHT_2 } });

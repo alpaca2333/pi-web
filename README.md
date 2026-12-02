@@ -4,6 +4,8 @@
 
 零运行时依赖：后端只用 Node 内置模块（`http`、`child_process`），前端是原生 HTML/CSS/ES Module。`jsdom` 仅用于测试。
 
+另外带一个独立的**门户 / 管理器**（`manager.js` + `web-manager/`）：它不是模型，也不参与对话，只负责按配置启停多个 pi-web 实例、设置每个实例的工作目录和监听地址 / 端口，并在 pi-web 崩溃时把它拉回来；门户页签统一管理这些实例，并登记外部网站入口。管理器与 pi-web 是两个进程，pi-web 挂掉不影响控制台。
+
 ## 架构
 
 ```
@@ -12,7 +14,7 @@
    │  GET  /api/events (SSE)   ← 流式事件（文本增量、工具调用、思考、状态）
    │  DELETE /api/sessions     → 删除会话文件（侧边栏 ✕）
    ▼
-Node server (server.js)
+Node server (server.js + lib/)
    │  JSONL over stdin/stdout
    ▼
 pi --mode rpc  ← 每个浏览器标签页一个进程，使用 pi 自己的模型与凭据配置
@@ -22,10 +24,52 @@ pi --mode rpc  ← 每个浏览器标签页一个进程，使用 pi 自己的模
 - 打开的标签页以 client id 对应一个 pi 进程。client id 存在 `localStorage`（同浏览器关掉页面再打开会接回同一个进程）；同一浏览器开多个标签页时，新标签页会通过 `BroadcastChannel` 确认 id 是否已被占用，被占用就换新 id，各标签页仍是独立进程。
 - 会话文件仍写在 pi 默认目录 `~/.pi/agent/sessions/`，终端里的 `pi -c` 可以继续同一个会话。
 
+### 服务端模块
+
+`server.js` 只做进程装配：建 HTTP server、监听端口、启动预热、定时回收空闲进程、处理 SIGINT/SIGTERM。业务按职责放在 `lib/`：
+
+```
+server.js              入口与装配（启动 / 回收定时器 / 优雅关闭）
+  └─ lib/routes.js     HTTP 路由表与请求处理（/api/events、/api/command、/api/sessions、/api/settings/keys …）
+       ├─ lib/bridges.js   浏览器 client → pi 进程注册表、预热池、空闲回收、改 key 后重启
+       │    └─ lib/bridge.js        单个 pi 子进程：RPC 帧、命令响应、SSE 订阅、运行态快照、扩展对话框
+       │         ├─ lib/assistant-event.js  增量事件 → 半截 assistant 消息
+       │         └─ lib/protocol.js         允许的 RPC 命令、图片命令、对话框上限
+       ├─ lib/sessions.js  会话 JSONL 列表 / 摘要缓存 / 删除（只依赖 bridges 的进程状态）
+       ├─ lib/credentials.js  pi auth.json 读写、provider key 状态与打码
+       ├─ lib/images.js     图片附件校验与规范化
+       ├─ lib/http.js        JSON / body / 静态文件 / client id 校验
+       └─ lib/config.js     CLI 参数与环境变量、路径、限额、pi 子进程环境
+            └─ lib/log.js   带时间戳的日志
+```
+
+依赖方向自上而下单向：`routes → bridges/sessions/credentials/images/http → bridge → config/log`；`bridge` 不反向依赖路由或注册表（预热进程退出通过回调通知注册表），因此没有循环 import。改某项行为时只需要看对应模块。
+
+### 控制层（门户 / 管理器）
+
+```
+浏览器 (web-manager/index.html + app.js)
+   │  页签「应用」：GET /api/apps → 外部应用卡片（pi-web 实例在另一页签）
+   │  页签「pi-web 实例」：实例管理表单、日志、启停
+   │  GET  /api/instances          → 实例列表 / 状态
+   │  GET  /api/apps               → 手工登记的外部网站
+   │  POST /api/instances          → 新建实例（cwd / host / port）
+   │  POST /api/instances/:id/…    → start / stop / restart / logs
+   │  GET  /i/<id>/…               → 实例反向代理
+   │  GET  /a/<id>/…               → 外部应用反向代理（可选）
+   ▼
+manager.js（独立进程，不含模型）
+   │  spawn node server.js --cwd … --host … --port …
+   ▼
+一个或多个 pi-web server.js 实例（各自的工作目录与监听地址）
+```
+
+管理器只按磁盘上的 `instances.json` 做确定性动作：拉起、停止、每 3 秒 `GET /api/info` 体检、进程意外退出时按固定退避重拉。它的 pid 与运行时信息分开存放（`instances.json` 存配置，`runtime/*.json` 存 pid），所以管理器自己被重启后能接管仍在运行的实例，不会重复拉起或误杀。门户里手工登记的外部应用存在 `apps.json`，只作为入口链接，不参与监管。
+
 ## 环境要求
 
 - Node.js >= 20（开发时使用 v26），npm 随 Node 一起安装
-- curl（可选，`./piweb.sh status` 用它读 `/api/info`）
+- curl（可选，`./piweb.sh status` 用它读管理器状态）
 
 **pi CLI 和插件不用自己装**：`./piweb.sh install` 会一次搞定（见下面的「初始化」）。
 
@@ -75,19 +119,25 @@ DEEPSEEK_API_KEY=... node server.js
 ```bash
 cd pi-web
 ./piweb.sh install            # 首次：装 npm 依赖 + pi CLI + 插件
-./piweb.sh start              # 后台启动，默认 http://127.0.0.1:4399
+./piweb.sh start              # 默认启动管理器：0.0.0.0:80
 ```
 
-然后浏览器打开 <http://127.0.0.1:4399>。工作目录默认为启动 `node server.js` 时所在的目录，也就是 pi 看到并操作的项目目录。
+浏览器打开 `http://<这台机器的 IP>/`，默认登录：
 
-也可以前台跑：
-
-```bash
-node server.js                 # 默认 http://127.0.0.1:4399
+```
+用户名：alpaca
+密码：Yakamoz123
 ```
 
+登录后新建 pi-web 实例（工作目录 + 其它端口）。
+管理器默认监听 `0.0.0.0:80`；80 需要 root 或 `CAP_NET_BIND_SERVICE`。
+**默认密码写在脚本里，能访问 80 的人都可能尝试它，部署到网络前请改成自己的密码**（见下面「登录」）。
+
+仍然可以直接启动单个 pi-web（旧行为，不经过管理器）：
+
 ```bash
-# 常用参数
+./piweb.sh instance start --port 4399 --cwd ~/Projects/my-app
+# 或
 node server.js --port 4400 --cwd ~/Projects/my-app
 node server.js --pi-args "--provider deepseek --model deepseek-flash"
 ```
@@ -112,6 +162,194 @@ node server.js --pi-args "--provider deepseek --model deepseek-flash"
 | — | `PI_WEB_PLUGINS_FILE` | `tools/plugins.txt` | 初始化要装的插件清单 |
 | — | `PI_WEB_PLUGIN_SCOPE` | `user` | `local` 时插件写进项目 `.pi/settings.json`（需要 pi 的项目信任 `--approve`） |
 | — | `PI_WEB_NO_BOOTSTRAP` | `0` | 设 `1` 后 `start` / `run` 不再自动补装 pi 和插件 |
+
+## 门户与管理器（网页控制台）
+
+当 pi-web 后端自己挂掉时，原来的页面也会跟着不可用。管理器是**另一个进程**，专门守着这些实例。
+
+```bash
+./piweb.sh start              # 默认 0.0.0.0:80；manager start 是等价写法
+```
+
+默认登录 `alpaca` / `Yakamoz123`。浏览器打开 `http://<主机>/`（本机可以用 `http://127.0.0.1/`）。
+
+控制台分成两个页签：
+
+- **应用**（默认）：手工登记的外部网站入口（名称 / 地址 / 图标 / 标签 / 描述），之后统一从这里进入。pi-web 实例不显示在这个列表里，它们在「pi-web 实例」页签管理，实例卡片上的「打开」可以直接进入 `/i/<id>/`。应用默认只登记地址（适合独立部署、自带域名 / 端口的站点）；勾选「通过门户反向代理访问」后，门户会打开 `/a/<id>/`，由管理器把请求原样转发到填写的上游 `http://…`，应用本身需要配置同样的子路径（例如 Vite 的 `base=/a/<id>/`）。应用清单存在状态目录的 `apps.json`，可以直接编辑或纳入备份。
+- **pi-web 实例**：一级只列一行（状态点 + 名称 + 状态 + 主操作「打开 / 启动」），点中哪一行才展开哪一行的详情（工作目录、监听、进程、自动重拉、日志 / 编辑 / 重启 / 删除）；页面、实例与应用的动作统一为「14px 线性图标 + 短文字」按钮（带 Tooltip），未选中的实例保持一行，信息解释都收在 Hover Tooltip 里。
+
+> 信息层级、渐进披露和文案规则的设计决策记录在 [`docs/project/design/manager-portal-ux.md`](docs/project/design/manager-portal-ux.md)，来源是 Dojo UI 设计语言第 3 节「信息架构、简洁性与产品化规范」。
+
+实例页签里可以：
+
+- 新建 / 编辑 / 删除实例，给每个实例单独设置**工作目录**、**监听地址**、**端口**，以及可选的 `--pi-args`（provider / model 等）；工作目录旁边的「选择…」会弹出文件夹浏览器（列的是**管理器所在机器**上的目录），不用手敲路径；
+- 启动 / 停止 / 重启实例，查看 pid、uptime、健康状态与最近日志；
+- 进程意外退出且打开「自动重拉」时，按 1s → 2s → 4s → 8s → 16s 的固定退避重启；
+- 运行中改了工作目录 / 地址 / 端口时，会标出「配置已改，等待重启」，点「重启生效」才应用，避免悄悄打断对话；
+- 管理器重启后自动接管仍然活着的旧实例（通过 `runtime/<id>.json` 校验 pid、命令行和 `/api/info` 的 cwd）。
+
+迁移已有的 pi-web：在控制台按它原来的 **cwd + 端口** 建一条记录，然后点「启动」。管理器会先发现端口上已经有一个工作目录对得上的 pi-web，直接接管它（Linux/Termux 需要 `lsof` 找 pid；没有 `lsof` 时会报端口被占用，可先手动停掉旧实例再启动）。
+
+常用命令：
+
+```bash
+./piweb.sh start              # 启动管理器（manager start 等价）
+./piweb.sh status             # 管理器 + 被管实例状态
+./piweb.sh logs               # 跟踪管理器日志
+./piweb.sh stop               # 只停管理器，托管的 pi-web 实例继续运行
+./piweb.sh run                # 前台运行管理器，方便看报错
+./piweb.sh restart            # 停 + 起管理器
+
+./piweb.sh instance start     # 直接启动单个 pi-web（旧行为）
+./piweb.sh instance status    # 单实例状态
+./piweb.sh instance stop      # 停单实例
+```
+
+`stop` 不杀实例是有意为之：控制面退出时，数据面继续跑；下次启动会接管。机器重启后实例不会自己回来，需要用 systemd / Termux:Boot 之类的机制把 `./piweb.sh start` 挂到开机（管理器会按每个实例的 `desired` 状态把它们拉起来）。
+
+### 登录
+
+脚本内置了默认登录：**`alpaca` / `Yakamoz123`**。打开控制台会先看到登录页。
+默认密码是公开写在 `piweb.sh` 里的，建议用环境变量覆盖：
+
+```bash
+PI_WEB_MANAGER_USERNAME=admin \
+PI_WEB_MANAGER_PASSWORD='换成你自己的密码' \
+./piweb.sh start
+```
+
+也可以绑到局域网 / 公网地址（默认已经是）：
+
+```bash
+PI_WEB_MANAGER_USERNAME=admin \
+PI_WEB_MANAGER_PASSWORD='换成你自己的密码' \
+./piweb.sh start --host 0.0.0.0 --port 80
+```
+
+不想在环境变量里放明文时，先生成 scrypt 哈希，再用 `PASSWORD_HASH`：
+
+```bash
+# 参数形式（会进 shell history，注意）
+node tools/manager-password.mjs '换成你的密码'
+
+# 或从 stdin 读，密码不出现在进程参数里
+printf '%s' '换成你的密码' | node tools/manager-password.mjs
+
+PI_WEB_MANAGER_USERNAME=admin \
+PI_WEB_MANAGER_PASSWORD_HASH='scrypt$...' \
+./piweb.sh manager start --host 0.0.0.0
+```
+
+登录使用 `HttpOnly` + `SameSite=Lax` 会话 Cookie，默认 7 天有效；点右上角「退出」立即失效。管理器重启后内存里的会话会清空，需要重新登录。连续 8 次输错密码（10 分钟内）会锁 5 分钟。
+
+脚本默认的 `alpaca` / `Yakamoz123` 只是为了开箱可用，**不是安全凭据**：控制台能启停进程、改工作目录，裸露到网络等于把机器执行入口交出去。请尽快用环境变量或密码哈希覆盖默认密码；没有设置密码时管理器只允许绑 `127.0.0.1`。确实要开放无登录访问时，必须显式设置 `PI_WEB_MANAGER_ALLOW_UNAUTHENTICATED=1`（启动日志会打印警告）。
+
+systemd 示例（`Restart=on-failure` 保证管理器本身也挂了会被拉回来）：
+
+```ini
+[Unit]
+Description=pi-web manager
+After=network-online.target
+
+[Service]
+Type=forking
+WorkingDirectory=/path/to/pi-web
+Environment=PI_WEB_MANAGER_HOST=0.0.0.0
+Environment=PI_WEB_MANAGER_PORT=80
+# 要在局域网访问时设置登录；只用回环可以删掉这两行
+Environment=PI_WEB_MANAGER_USERNAME=admin
+Environment=PI_WEB_MANAGER_PASSWORD=change-me
+ExecStart=/usr/bin/bash /path/to/pi-web/piweb.sh start
+ExecStop=/usr/bin/bash /path/to/pi-web/piweb.sh stop
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Termux 可以用 `~/.termux/boot/piweb.sh`，内容一行：`bash /path/to/pi-web/piweb.sh start`（记得在环境里带上登录密码）。
+
+### 端口 80 统一入口（反向代理）
+
+管理器可以自己占 `0.0.0.0:80`，pi-web 实例继续用其它端口；管理器会把
+`http://<host>/i/<实例 id>/` 反向代理到对应实例，这样对外只需要暴露 80。
+如果 80 上已经有一个旧的 pi-web，需要先把它停掉或改到其它端口：
+
+```bash
+# 需要 root 或 CAP_NET_BIND_SERVICE 才能绑 80
+# piweb.sh start 默认就是 0.0.0.0:80，这里不用再写 --host/--port
+sudo env PI_WEB_MANAGER_USERNAME=admin \
+  PI_WEB_MANAGER_PASSWORD='换成你的密码' \
+  ./piweb.sh start
+```
+
+然后在控制台里新建实例，建议把实例的监听地址设为 `127.0.0.1`、端口设成
+`4399` / `4400` 等（不要用 80）。控制台的「打开」按钮会指向：
+
+```
+http://<主机>/i/<实例 id>/
+```
+
+- `/`、`/api/*`：管理器控制台与登录
+- `/i/<id>/`：该实例的 pi-web（页面、静态资源、API、SSE 都走这里）
+- `/a/<id>/`：门户里开启了反向代理的外部应用（路径原样转发到应用上游）
+- 实例原本的直连地址（`http://127.0.0.1:4399`）仍然可用，便于本机调试
+- 代理路由同样需要登录；未登录访问 `/i/<id>/` 或 `/a/<id>/` 会先跳回登录页，登录后自动返回
+- `/i/<id>`、`/a/<id>` 会自动补成结尾斜杠（子路径下的相对资源 / API 前缀需要结尾斜杠）
+
+如果机器不允许绑 80（例如 Termux），可以显式改成其它端口：
+
+```bash
+PI_WEB_MANAGER_HOST=127.0.0.1 PI_WEB_MANAGER_PORT=4500 ./piweb.sh start
+```
+
+或者用 Nginx / Caddy 把 80 转发到 `127.0.0.1:4500`，管理器内部的 `/i/<id>/` 仍然可用。
+
+### 管理器配置
+
+| CLI | 环境变量 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `--host` | `PI_WEB_MANAGER_HOST` | `0.0.0.0`（`piweb.sh start`） | 控制台监听地址；直接 `node manager.js` 时默认 `127.0.0.1` |
+| `--port` | `PI_WEB_MANAGER_PORT` | `80`（`piweb.sh start`） | 控制台监听端口；直接 `node manager.js` 时默认 `4500` |
+| `--state-dir` | `PI_WEB_MANAGER_STATE_DIR` | `~/.local/state/pi-web/manager` | 实例清单、runtime、实例日志、门户应用清单 |
+| — | `PI_WEB_MANAGER_TITLE` | `pi web 门户` | 门户顶栏 / 浏览器标签页标题 |
+| `--piweb-dir` | `PI_WEB_MANAGER_PIWEB_DIR` | 本仓库 | 被管理实例共用的 pi-web 代码目录（包含 `server.js`） |
+| `--username` | `PI_WEB_MANAGER_USERNAME` | `alpaca`（`piweb.sh start`） | 登录用户名 |
+| `--password` | `PI_WEB_MANAGER_PASSWORD` | `Yakamoz123`（`piweb.sh start`） | 登录密码（明文）；生产环境请覆盖 |
+| `--password-hash` | `PI_WEB_MANAGER_PASSWORD_HASH` | 空 | scrypt 密码哈希，优先级高于明文；用 `tools/manager-password.mjs` 生成 |
+| — | `PI_WEB_MANAGER_ALLOW_UNAUTHENTICATED` | `0` | `1` = 允许无登录绑非回环地址（危险） |
+| — | `PI_WEB_MANAGER_SESSION_HOURS` | `168` | 登录会话有效期（小时） |
+| — | `PI_WEB_MANAGER_LOGIN_MAX_FAILURES` | `8` | 一个窗口内允许的失败次数，超过后锁定 |
+| — | `PI_WEB_MANAGER_LOGIN_WINDOW_MINUTES` | `10` | 失败计数窗口（分钟） |
+| — | `PI_WEB_MANAGER_LOGIN_BLOCK_MINUTES` | `5` | 触发限流后的锁定时长 |
+| — | `PI_WEB_MANAGER_HEALTH_MS` | `3000` | 巡检 / 体检间隔 |
+| — | `PI_WEB_MANAGER_STOP_MS` | `5000` | SIGTERM 后等待多久再 SIGKILL |
+| — | `PI_WEB_MANAGER_LOG_MB` | `5` | 单实例日志轮转阈值 |
+
+每个实例的子进程环境继承管理器环境，管理器会用 `server.js` 的现有参数（`--cwd` / `--host` / `--port` / `--pi-args`）启动实例；会话、模型、凭据仍然完全由 pi 自己管理。
+
+### 管理器 API
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/auth/status` | 是否启用登录、当前会话是否已登录（公开） |
+| `POST` | `/api/auth/login` | body `{"username","password"}`，成功后下发会话 Cookie（公开） |
+| `POST` | `/api/auth/logout` | 退出当前会话（公开） |
+| `GET` | `/api/info` | 管理器版本、监听地址、状态目录、实例数、外部应用数 |
+| `GET` | `/api/instances` | 全部实例（配置 + runtime） |
+| `GET` | `/api/apps` | 门户里手工登记的外部应用 |
+| `POST` | `/api/apps` | 添加应用；body：`name` / `url` / `description` / `icon` / `tag` / `newTab` / `proxy`（`proxy: true` 时 `url` 填上游 `http://…`，门户改用 `/a/<id>/`） |
+| `PATCH` | `/api/apps/:id` | 修改应用 |
+| `DELETE` | `/api/apps/:id` | 从门户移除应用（不影响应用本身） |
+| `POST` | `/api/instances` | 新建；body：`name` / `cwd` / `host` / `port` / `piArgs` / `autoRestart` / `start` |
+| `PATCH` | `/api/instances/:id` | 修改；可带 `restart: true` 立即重启应用启动参数 |
+| `DELETE` | `/api/instances/:id?force=1` | 删除；运行中必须 `force` |
+| `POST` | `/api/instances/:id/start\|stop\|restart` | 启停 |
+| `GET` | `/api/instances/:id/logs?lines=200` | 日志尾部 |
+| `GET` | `/api/fs/dirs?path=/abs/dir` | 列出该目录的子目录，给控制台的文件夹选择器用；空 `path` = 主目录，含 `~` 展开 |
+| `POST` | `/api/instances/bulk` | body `{"action":"start"\|"stop"}`，全部启停 |
+
+启用登录后，除上表三个 `/api/auth/*` 之外的接口都要求有效会话 Cookie（浏览器登录后自动携带）。应用地址只接受 `http(s)://` 或以 `/` 开头的站内路径，避免 `javascript:` 之类被点开。静态控制台本身不鉴权，否则连登录框都打不开。**没有设置密码又绑非回环地址时管理器拒绝启动。** 另外 pi-web 实例本身仍然没有鉴权，把实例绑到 `0.0.0.0` 的风险由你自行承担；远程访问管理器时也建议套一层 HTTPS 反向代理。
 
 ## 使用
 
@@ -141,14 +379,16 @@ node server.js --pi-args "--provider deepseek --model deepseek-flash"
 
 设置面板里保存的 API Key 写在服务器本地的 pi 凭据文件 `~/.pi/agent/auth.json`（权限 0600，和终端 pi 共用），接口只回打码后的值，不会把明文发回浏览器。但服务本身**没有鉴权**，而 pi 拥有执行 shell 命令、读写文件的权限。默认只绑定 `127.0.0.1`。要从手机或别的机器访问，请走 `ssh -L` 端口转发或带认证的反向代理，不要把端口直接暴露到公网或不可信局域网。
 
+管理器能启停进程、改工作目录和监听端口，权限比单个 pi-web 更大：脚本默认用 `alpaca` / `Yakamoz123` 登录并绑定 `0.0.0.0:80`，**请先改密码**；没有设置密码时只允许绑 `127.0.0.1`。登录态是 `HttpOnly` + `SameSite=Lax` 的会话 Cookie，不会把密码放进 URL。
+
 ## 测试
 
 ```bash
 npm install        # 只安装 jsdom（测试用）
-npm test           # thinking-render + process-fold + history-render + image-attach + settings-font + settings-key + provider-key + mobile-input + slash-commands + goal + model-picker + delete-session + reconnect + reopen + fast-load + fullscreen + extension-ui + bootstrap + ui-smoke
+npm test           # thinking-render + process-fold + history-render + image-attach + settings-font + settings-key + provider-key + mobile-input + slash-commands + goal + model-picker + delete-session + reconnect + reopen + fast-load + fullscreen + extension-ui + bootstrap + manager + manager-ui + base-path + ui-smoke
 ```
 
-除最后一项外，其余测试都用桩，不调用模型：
+除最后一项外，其余测试都不调用模型（管理器测试会启动真实的 manager 与 pi-web 子进程，但不会拉起 pi）：
 
 - `test/thinking-render.mjs`：思考块的展开 / 折叠与预览；
 - `test/process-fold.mjs`：一轮回复里思考 + 工具调用收进一个「过程」折叠块（正文出现时自动收起、点击展开、用户展开状态在流式重绘中保留、一轮结束与历史回显全部折叠、回到运行中的会话时最近一段过程保持展开）；
@@ -169,6 +409,9 @@ npm test           # thinking-render + process-fold + history-render + image-att
 - `test/settings-key.mjs`：设置面板里的 DeepSeek API Key（未配置状态、保存后打码并清空输入框、空值不发请求、回车保存、清除要确认、识别「来自环境变量」、保存失败保留输入）；
 - `test/provider-key.mjs`：真实 server + 假 pi 的 API Key 端到端（写进 `auth.json` 且格式被 `pi auth print-api-key` 认可、权限 0600、首尾空白裁剪、响应与 GET 都不含明文、其它 provider 凭据不被覆盖、空对话标签页保存后进程被换掉、清除只删 deepseek、未知 provider / 非字符串 / 超长 / 坏 JSON 全部 400）；
 - `test/bootstrap.mjs`：`./piweb.sh install` 的幂等逻辑（`--dry-run` 不执行安装、`PI_WEB_PLUGINS_FILE` 里注释 / 空行 / 空白被忽略、已装的报「已安装」、没装过的报「将安装」、`--no-plugins` / `--no-pi` 各自生效、未知参数报错、缺 pi 时只提议安装不联网）。
+- `test/manager.mjs`：管理器控制层（真实 manager + 真实 pi-web 子进程，不调用模型）—— 实例 cwd / 端口校验、启动与 `/api/info` 体检、运行中改 cwd 标记 needsRestart 且重启生效、日志接口、SIGKILL 后自动重拉、管理器自己被 SIGKILL 后接管存活实例、按 cwd / 端口接管手动启动的实例、运行中删除 409 / force 删除、门户应用 `/api/apps` 增删改查与 URL 校验、`/a/<id>/` 外部应用中继（原样转发路径与查询串、缺斜杠重定向、未开代理 404）、登录 401 / 会话 Cookie / 退出失效、非回环地址无密码启动拒绝、有密码时可绑非回环地址、`/i/<id>/` 反向代理页面 / 静态资源 / API / 未登录跳转。
+- `test/manager-ui.mjs`：门户 / 管理器网页控制台的 DOM 测试（jsdom + 假 API）—— 应用页签只列外部应用（不收纳 pi-web 实例）、实例列表一级一行 + 选中才展开详情（同一时间只展开一个）、状态 / cwd / 地址链接、启动停止按钮、外部应用增删改、编辑表单预填与 PATCH（cwd + restart）、日志弹窗、删除确认后带 force 的 DELETE、401 登录门与错误 / 正确密码。
+- `test/base-path.mjs`：反向代理子路径——页面在 `/i/<id>/` 下时，fetch / EventSource 自动带上 `/i/<id>` 前缀，静态资源使用相对路径。
 
 `test/ui-smoke.mjs` 会启动真实 server 和真实 `pi` 进程，在 jsdom 里加载页面并驱动 UI，覆盖：
 
@@ -202,10 +445,13 @@ npm test           # thinking-render + process-fold + history-render + image-att
 - [x] 扩展交互弹窗（select / confirm / input / editor，刷新后重放未回答的请求）+ `notify` / `setStatus` / `setTitle` / `setWidget` / `set_editor_text`
 - [x] `/goal`（pi-agent-goal 扩展）：目标面板（新建 / 详情 / 操作）、输入框上方的目标条、评审对话框显示草案正文
 - [x] README（安装、启动、配置、环境变量）
+- [x] 独立管理器（控制层）：网页控制台、每实例工作目录 / 监听地址 / 端口、启停 / 重启 / 日志、崩溃自动重拉、管理器重启后接管旧实例、用户名密码登录
+- [x] 单端口统一入口：管理器可绑 80，实例通过 `/i/<id>/` 反向代理访问（页面 / 静态资源 / API / SSE）
+- [x] 门户：应用 / pi-web 实例两个页签；外部网站子应用可手工登记（`apps.json`），可选用 `/a/<id>/` 反向代理接入统一端口与登录；pi-web 实例只在实例页签里管理
 
 首版未实现（需要你确认是否纳入下一版）：
 
-- [ ] 登录 / 多用户 / 鉴权（当前仅适合本机或 SSH 隧道）
+- [ ] 多用户 / 角色权限（管理器目前是单账号登录；pi-web 本身仍无鉴权）
 - [ ] 一个标签页多个并发会话（当前 1 标签页 = 1 个 pi 进程 = 1 个活动会话）
 - [ ] 刷新或断线发生在生成中途时，可能丢掉已渲染的部分文本（`message_end` 后会补全）
 - [ ] 从文件路径（`@图片`）直接附加、拖拽整目录
@@ -222,18 +468,39 @@ npm test           # thinking-render + process-fold + history-render + image-att
 ```
 pi-web/
 ├── server.js          # HTTP + SSE + pi RPC 桥接
-├── piweb.sh           # install / start / stop / status / logs / run
+├── manager.js         # 独立控制层：实例启停 / 体检 / 网页控制台
+├── piweb.sh           # install / start(管理器) / stop / status / logs / run / instance…
 ├── package.json
+├── docs/
+│   └── project/design/
+│       └── manager-portal-ux.md # 门户信息架构 / 实例面板设计决策
 ├── tools/
 │   ├── plugins.txt    # 初始化一起安装的 pi 插件（一行一个源）
+│   ├── manager-password.mjs # 生成管理器登录密码哈希
 │   └── freeze-probe.sh
 ├── web/
 │   ├── index.html
 │   ├── styles.css
 │   ├── app.js         # 事件渲染、会话、模型、发送逻辑
 │   └── markdown.js    # 无依赖 Markdown 渲染（先转义，防注入）
+├── web-manager/
+│   ├── index.html     # 管理器控制台
+│   ├── styles.css
+│   └── app.js
+├── lib/manager/
+│   ├── config.js      # 管理器参数 / 路径 / 登录凭据
+│   ├── store.js       # instances.json 校验与原子写
+│   ├── apps.js        # 门户应用清单（apps.json）校验与原子写
+│   ├── process.js     # pid / 端口 / /api/info 探测
+│   ├── supervisor.js  # 确定性状态机（启停 / 体检 / 退避重拉 / 接管）
+│   ├── proxy.js       # /i/<id>/ 反向代理（页面 / API / SSE）
+│   ├── auth.js        # 用户名密码、scrypt、会话、登录限流
+│   └── routes.js      # 管理器 API、登录与代理路由
 └── test/
     ├── fake-pi.mjs      # 测试用假 pi RPC 进程
+    ├── manager.mjs      # 管理器集成测试（控制层 / 反向代理）
+    ├── manager-ui.mjs   # 管理器控制台 DOM 测试
+    ├── base-path.mjs    # 实例页面在 /i/<id>/ 下的 API 前缀
     ├── thinking-render.mjs
     ├── process-fold.mjs
     ├── history-render.mjs # 长历史会话切换时的布局读取次数
@@ -261,3 +528,4 @@ pi-web/
 - 每个标签页一个 pi 进程：隔离简单、崩溃互不影响；代价是内存占用随标签页增加。
 - 服务端预热一个空闲 pi 进程（约 140MB）：打开页面 / 新标签页不用等约 2 秒的冷启动；内存紧张时设 `PI_WEB_PREWARM=0` 关掉。
 - HTML 全部先转义再渲染 Markdown，模型输出不会注入脚本。
+- 门户里的外部应用默认只登记地址、不经过管理器代理：任意网站未必支持子路径部署，透明反代会把相对资源打回根路径。需要单端口 + 统一登录时，可以勾选「通过门户反向代理访问」并让应用用子路径部署（Vite 设 `base=/a/<id>/`，静态资源 / 内部 API 都要用 base 前缀），或者在反向代理层把站点挂到同一域名下。pi-web 实例例外，它自带 BASE_PATH，走 `/i/<id>/` 由管理器代理。

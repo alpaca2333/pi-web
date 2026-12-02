@@ -133,7 +133,7 @@ async function main() {
 	const css = await readFile(path.join(projectRoot, "web", "styles.css"), "utf8");
 	assert.match(css, /body \{[^}]*font-size: 0\.9375rem/, "正文字号应用 rem（跟随 DPI 缩放）");
 	assert.match(css, /\.sidebar \{[^}]*width: min\(17\.25rem/, "侧栏宽度应用 rem");
-	assert.match(css, /\.composer textarea \{[^}]*min-height: 2\.5rem/, "输入框尺寸应用 rem");
+	assert.match(css, /\.composer textarea \{[^}]*min-height: [\d.]+rem/, "输入框尺寸应用 rem");
 	console.log("✓ 全局 rem 尺寸");
 
 	// 4. 越界值被夹紧

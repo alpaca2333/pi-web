@@ -213,6 +213,26 @@ async function main() {
 	await waitFor(atBottom, { label: "jump button still works" });
 	console.log("✓ 回到最新按钮   仍然可以主动跳回底部");
 
+	// 4) 按钮显隐：离开底部才出现，回到底部就消失。
+	// 反过来的写法（底部显示 / 往上翻消失）用户永远等不到它。
+	const jump = window.document.getElementById("jump-latest");
+	await waitFor(() => jump.classList.contains("hidden"), { label: "jump button hidden at the bottom" });
+	messagesEl.dispatchEvent(new window.Event("wheel"));
+	scrollTop = 300;
+	messagesEl.dispatchEvent(new window.Event("scroll"));
+	assert.equal(jump.classList.contains("hidden"), false, "离开底部后应显示「回到最新」");
+	jump.dispatchEvent(new window.MouseEvent("click"));
+	await waitFor(atBottom, { label: "back to the bottom" });
+	await waitFor(() => jump.classList.contains("hidden"), { label: "jump button hidden again" });
+	console.log("✓ 按钮显隐       底部隐藏 / 往上翻显示");
+
+	// 5) 内容根本没溢出（没有可滚动的历史）时也不该冒出来
+	estimate = CLIENT_HEIGHT;
+	scrollTop = 0;
+	messagesEl.dispatchEvent(new window.Event("scroll"));
+	assert.ok(jump.classList.contains("hidden"), "内容不需要滚动时不应显示「回到最新」");
+	console.log("✓ 不可滚动       不显示按钮");
+
 	assert.deepEqual(errors, [], `no runtime errors expected:\n${errors.join("\n")}`);
 	console.log("Scroll bottom test passed");
 }

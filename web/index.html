@@ -16,7 +16,7 @@
 				/* 首屏优化失败就等 app.js 再应用 */
 			}
 		</script>
-		<link rel="stylesheet" href="/styles.css" />
+		<link rel="stylesheet" href="./styles.css" />
 		<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>π</text></svg>" />
 	</head>
 	<body>
@@ -213,10 +213,6 @@
 							<output id="scale-value" class="setting-value" for="scale-slider">100%</output>
 						</div>
 						<input id="scale-slider" class="slider" type="range" min="80" max="200" step="5" value="100" />
-						<div class="setting-preview">
-							<p>预览：文字、间距、圆角、图标一起按比例缩放（DPI 缩放）。</p>
-							<p>比例保存在本机浏览器，不影响其他设备。</p>
-						</div>
 						<div class="setting-actions">
 							<button id="scale-reset" class="btn ghost" type="button">恢复默认</button>
 						</div>
@@ -233,12 +229,7 @@
 							placeholder="sk-…"
 							autocomplete="off"
 							spellcheck="false"
-							aria-describedby="deepseek-key-help"
 						/>
-						<div class="setting-preview" id="deepseek-key-help">
-							<p>写进 pi 自己的凭据文件 <code>~/.pi/agent/auth.json</code>（权限 0600），终端里的 <code>pi</code> 与 Web 共用同一把 key。</p>
-							<p>保存后新开的 pi 进程生效；正在生成的对话保持原样，可在新标签页使用新 key。「清除」会删掉 auth.json 里的 deepseek 凭据。</p>
-						</div>
 						<div class="setting-actions">
 							<button id="deepseek-key-clear" class="btn ghost" type="button">清除</button>
 							<button id="deepseek-key-save" class="btn primary" type="button">保存</button>
@@ -295,6 +286,6 @@
 				</div>
 			</div>
 		</div>
-		<script type="module" src="/app.js"></script>
+		<script type="module" src="./app.js"></script>
 	</body>
 </html>

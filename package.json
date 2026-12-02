@@ -7,7 +7,10 @@
 	"scripts": {
 		"setup": "bash piweb.sh install",
 		"start": "node server.js",
-		"test": "node test/thinking-render.mjs && node test/process-fold.mjs && node test/history-render.mjs && node test/scroll-bottom.mjs && node test/image-attach.mjs && node test/settings-font.mjs && node test/settings-key.mjs && node test/provider-key.mjs && node test/mobile-input.mjs && node test/slash-commands.mjs && node test/goal.mjs && node test/model-picker.mjs && node test/stats-bar.mjs && node test/delete-session.mjs && node test/reconnect.mjs && node test/link-watchdog.mjs && node test/reopen.mjs && node test/fast-load.mjs && node test/fullscreen.mjs && node test/extension-ui.mjs && node test/bootstrap.mjs && node test/ui-smoke.mjs",
+		"manager": "node manager.js",
+		"manager:start": "bash piweb.sh manager start",
+		"instance:start": "bash piweb.sh instance start",
+		"test": "node test/thinking-render.mjs && node test/process-fold.mjs && node test/tool-abort.mjs && node test/history-render.mjs && node test/session-order.mjs && node test/switch-while-running.mjs && node test/scroll-bottom.mjs && node test/image-attach.mjs && node test/settings-font.mjs && node test/settings-key.mjs && node test/provider-key.mjs && node test/mobile-input.mjs && node test/slash-commands.mjs && node test/goal.mjs && node test/model-picker.mjs && node test/stats-bar.mjs && node test/delete-session.mjs && node test/reconnect.mjs && node test/link-watchdog.mjs && node test/reopen.mjs && node test/fast-load.mjs && node test/fullscreen.mjs && node test/extension-ui.mjs && node test/bootstrap.mjs && node test/manager.mjs && node test/manager-ui.mjs && node test/base-path.mjs && node test/ui-smoke.mjs",
 		"purge:smoke-sessions": "node test/purge-smoke-sessions.mjs"
 	},
 	"engines": {

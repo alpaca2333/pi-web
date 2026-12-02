@@ -158,6 +158,12 @@ async function main() {
 	await delay(60);
 	assert.equal(groups().length, 1, "工具执行不应另起一个过程块");
 	assert.ok(groups()[0].textContent.includes("a.js b.js"), "工具输出应写进同一张卡");
+	// 展开后还要能看到这次调用的命令本身
+	const cmdEl = groups()[0].querySelector(".tool-cmd");
+	assert.ok(cmdEl, "工具卡应有命令区");
+	assert.equal(cmdEl.textContent, "$ ls", "展开信息应显示 bash 命令");
+	assert.equal(cmdEl.hidden, false, "有命令时命令区应可见");
+	console.log(`✓ 展开显示命令        cmd="${cmdEl.textContent}"`);
 
 	// 2. 还没有正文：下一条 assistant 消息（第二次工具调用）继续装进同一个过程块
 	const msg1 = {
@@ -216,6 +222,14 @@ async function main() {
 	assert.equal(first.open, false, "正文开始输出后过程块应折叠");
 	assert.equal(first.label, "过程", "折叠后 label 应为「过程」");
 	assert.equal(first.live, false, "折叠后不应再有 live 样式");
+	// 折叠的过程块在视图上不显示「过程」二字，只剩统计行（标签仍留在 DOM 里保证语义）
+	const css = await readFile(path.join(projectRoot, "web", "styles.css"), "utf8");
+	assert.match(
+		css,
+		/\.process:not\(\[open\]\):not\(\.live\) \.process-label\s*\{[^}]*display:\s*none/,
+		"折叠（且非流式）的过程块应隐藏「过程」标签",
+	);
+	assert.doesNotMatch(first.meta, /过程/, "过程统计行里不应再带「过程」前缀");
 	const order = [...window.document.querySelector(".msg.assistant .assistant-body").children].map((el) =>
 		el.classList.contains("process") ? "process" : "text",
 	);
@@ -315,6 +329,32 @@ async function main() {
 	);
 	assert.equal($$(".msg.assistant").length, 1, "历史消息里同一轮仍是一个气泡");
 	console.log("✓ 历史消息折叠        正文与工具输出都在");
+
+	// 8b) 历史里没有任何正文的一轮（只跑了思考/工具，或被中止）：
+	//     以前也会被折叠，整轮只剩一行「▸ 过程 46 段思考 · 68 次工具调用」，
+	//     打开历史会话看起来像是什么都没加载出来。这种轮次必须保持展开。
+	RPC.get_messages = {
+		messages: [
+			{ role: "user", content: [{ type: "text", text: "跑一下测试" }] },
+			msg1,
+			{ role: "toolResult", toolCallId: "t1", toolName: "bash", content: "a.js b.js" },
+			{
+				role: "assistant",
+				content: [{ type: "toolCall", id: "t9", name: "bash", arguments: { command: "npm test" } }],
+				stopReason: "aborted",
+			},
+		],
+	};
+	source.onopen(); // 重新同步历史
+	await delay(240);
+
+	const textless = groups();
+	assert.equal(textless.length, 1, "没有正文的一轮应只有一个过程块");
+	assert.equal(textless[0].open, true, "没有正文时过程块应保持展开（否则历史看起来是空的）");
+	assert.ok(textless[0].querySelectorAll(".thinking").length >= 1, "展开后能看到思考");
+	assert.ok(textless[0].querySelectorAll(".tool").length >= 1, "展开后能看到工具卡");
+	assert.equal($$(".msg.assistant .md").length, 0, "这一轮确实没有正文");
+	console.log("✓ 无正文的历史轮次      过程保持展开");
 
 	// 9. 回到一个还在跑的会话（刷新 / 重连 / 接管进程）：
 	//    历史里最后一段「过程」就是这次 run 正在做的事，应该展开而不是折叠。

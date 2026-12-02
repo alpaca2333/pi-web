@@ -22,6 +22,11 @@ const CONTINUE_TIMEOUT_MS = Number(process.env.FAKE_PI_CONTINUE_TIMEOUT_MS || 15
 const SESSION_FILE = process.env.FAKE_PI_SESSION_FILE || null;
 // 模拟真 pi 的冷启动耗时（服务器预热池的测试用）
 const STARTUP_MS = Number(process.env.FAKE_PI_STARTUP_MS || 0);
+// 模拟真 pi 的异步切会话：switch_session 在 teardown/重建期间会等待一会儿，
+// 期间别的命令可以被并发处理（test/session-order.mjs 用）。
+const SWITCH_MS = Number(process.env.FAKE_PI_SWITCH_MS || 0);
+// get_messages 回一条带当前会话文件名的消息，方便测试确认读到了哪次切换之后的状态。
+const SESSION_ECHO = process.env.FAKE_PI_SESSION_ECHO === "1";
 // FAKE_PI_UI=1：prompt 时按脚本发扩展交互请求，browser 的回答会回显成回复文本
 const UI_MODE = process.env.FAKE_PI_UI === "1";
 const UI_TIMEOUT_MS = Number(process.env.FAKE_PI_UI_TIMEOUT_MS || 10000);
@@ -419,6 +424,8 @@ rl.on("line", async (line) => {
 		new_session: { cancelled: false },
 		switch_session: { cancelled: false },
 	};
+	// 切会话不是瞬时完成的：这段时间里，排在后面的命令必须先等它结束
+	if (command.type === "switch_session" && SWITCH_MS > 0) await delay(SWITCH_MS);
 	if (command.type === "switch_session" && typeof command.sessionPath === "string") {
 		state.sessionFile = command.sessionPath;
 	}
@@ -429,7 +436,11 @@ rl.on("line", async (line) => {
 		: command.type === "get_state"
 			? stateData()
 			: command.type === "get_messages"
-				? { messages: state.messages }
+				? {
+						messages: SESSION_ECHO
+							? [{ role: "user", content: [{ type: "text", text: `session:${state.sessionFile || ""}` }] }]
+							: state.messages,
+					}
 				: command.type === "get_entries" && GOAL_MODE
 					? { entries: goalSession.entries, leafId: goalSession.leafId }
 					: command.type === "get_commands" && GOAL_MODE

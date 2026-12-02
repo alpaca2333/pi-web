@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="zh-CN">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="color-scheme" content="dark" />
+		<title>pi web 门户</title>
+		<link rel="stylesheet" href="/styles.css" />
+		<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>π</text></svg>" />
+	</head>
+	<body>
+		<div class="app">
+			<header class="topbar">
+				<div class="brand">
+					<span class="brand-mark">π</span>
+					<div class="brand-text">
+						<h1 id="portal-title">pi web 门户</h1>
+						<p id="manager-meta">正在连接…</p>
+					</div>
+				</div>
+				<div class="top-actions">
+					<span id="whoami" class="who hidden"></span>
+					<div id="portal-actions" class="action-group">
+						<button id="refresh-apps" class="btn small" type="button" title="刷新" aria-label="刷新">
+							<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13.2 2.8V6H9.9"/></svg>
+							<span>刷新</span>
+						</button>
+						<button id="new-app" class="btn primary small" type="button" title="添加应用" aria-label="添加应用">
+							<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>
+							<span>添加</span>
+						</button>
+					</div>
+					<div id="instance-actions" class="action-group hidden">
+						<button id="start-all" class="btn small" type="button" title="全部启动" aria-label="全部启动">
+							<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2.8 3.4L7.4 8L2.8 12.6V3.4Z"/><path d="M8.6 3.4L13.2 8L8.6 12.6V3.4Z"/></svg>
+							<span>全部启动</span>
+						</button>
+						<button id="stop-all" class="btn small" type="button" title="全部停止" aria-label="全部停止">
+							<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="2.8" y="5.3" width="4.4" height="4.4" rx="1"/><rect x="8.8" y="5.3" width="4.4" height="4.4" rx="1"/></svg>
+							<span>全部停止</span>
+						</button>
+						<button id="refresh" class="btn small" type="button" title="刷新" aria-label="刷新">
+							<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13.2 2.8V6H9.9"/></svg>
+							<span>刷新</span>
+						</button>
+						<button id="new-instance" class="btn primary small" type="button" title="新建实例" aria-label="新建实例">
+							<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>
+							<span>新建</span>
+						</button>
+					</div>
+					<button id="logout" class="btn small hidden" type="button" title="退出" aria-label="退出">
+						<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4H3.5V12H6"/><path d="M8 8h5"/><path d="M10.5 5.5L13 8l-2.5 2.5"/></svg>
+							<span>退出</span>
+					</button>
+				</div>
+			</header>
+
+			<nav class="tabs" role="tablist" aria-label="门户视图">
+				<button id="tab-apps" class="tab active" data-tab="apps" type="button" role="tab" aria-selected="true" aria-controls="view-apps">应用</button>
+				<button id="tab-instances" class="tab" data-tab="instances" type="button" role="tab" aria-selected="false" aria-controls="view-instances">pi-web 实例</button>
+			</nav>
+
+			<div id="banner" class="banner hidden"></div>
+
+			<main class="main">
+				<section id="view-apps" class="view" role="tabpanel" aria-labelledby="tab-apps">
+					<section id="apps-empty" class="empty hidden">
+						<div class="empty-mark">π</div>
+						<h2>还没有登记应用</h2>
+						<p>登记网站或工具地址，之后从这里直接进入。pi-web 实例在另一页签。</p>
+						<div class="empty-actions">
+							<button id="apps-empty-new" class="btn primary" type="button">＋ 添加应用</button>
+						</div>
+					</section>
+					<div id="app-grid" class="app-grid" aria-live="polite"></div>
+				</section>
+
+				<section id="view-instances" class="view hidden" role="tabpanel" aria-labelledby="tab-instances">
+					<section id="empty" class="empty hidden">
+						<div class="empty-mark">π</div>
+						<h2>还没有实例</h2>
+						<p>指定工作目录与端口即可创建，管理器独立运行。</p>
+						<button id="empty-new" class="btn primary" type="button">＋ 新建实例</button>
+					</section>
+					<div id="instance-list" class="instance-list" aria-live="polite"></div>
+				</section>
+			</main>
+
+			<footer class="foot">
+				<span>规则化启停 · 独立控制层</span>
+				<span id="foot-state"></span>
+			</footer>
+		</div>
+
+		<!-- ------------------------------------------------------------ 应用表单 -->
+		<div id="app-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="app-title">
+			<div class="modal-card">
+				<header class="modal-head">
+					<h2 id="app-title">添加应用</h2>
+					<button class="icon-btn" id="app-close" type="button" aria-label="关闭">✕</button>
+				</header>
+				<form id="app-form" class="form" autocomplete="off">
+					<input type="hidden" id="app-id" />
+					<label class="field">
+						<span>名称</span>
+						<input id="app-name" type="text" maxlength="80" placeholder="例如：项目看板" required />
+					</label>
+					<label class="field">
+						<span title="https://… 或以 / 开头的站内路径">地址</span>
+						<input id="app-url" type="text" spellcheck="false" placeholder="https://example.com" required />
+					</label>
+					<div class="field-row">
+						<label class="field narrow">
+							<span>图标</span>
+							<input id="app-icon" type="text" maxlength="8" placeholder="🔗" />
+						</label>
+						<label class="field">
+							<span>标签 <em>（可选）</em></span>
+							<input id="app-tag" type="text" maxlength="24" placeholder="例如：工具" />
+						</label>
+					</div>
+					<label class="field">
+						<span>描述 <em>（可选）</em></span>
+						<input id="app-description" type="text" maxlength="200" placeholder="一句话说明这个应用是做什么的" />
+					</label>
+					<label class="check" title="地址填应用自己的 http://… 地址，应用需支持 /a/&lt;id&gt;/ 子路径">
+						<input id="app-proxy" type="checkbox" />
+						<span>通过门户反向代理访问</span>
+					</label>
+					<label class="check">
+						<input id="app-newtab" type="checkbox" checked />
+						<span>在新标签页打开</span>
+					</label>
+					<p class="hint" title="外部应用只登记地址，不经过管理器；pi-web 实例使用 /i/&lt;id&gt;/ 路径。">外部应用只登记地址</p>
+					<p id="app-error" class="form-error hidden"></p>
+					<div class="modal-actions">
+						<button type="button" class="btn ghost" id="app-cancel">取消</button>
+						<button type="submit" class="btn primary" id="app-save">保存</button>
+					</div>
+				</form>
+			</div>
+		</div>
+
+		<!-- ------------------------------------------------------------ 实例表单 -->
+		<div id="edit-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="edit-title">
+			<div class="modal-card">
+				<header class="modal-head">
+					<h2 id="edit-title">新建实例</h2>
+					<button class="icon-btn" id="edit-close" type="button" aria-label="关闭">✕</button>
+				</header>
+				<form id="edit-form" class="form" autocomplete="off">
+					<input type="hidden" id="field-id" />
+					<label class="field">
+						<span>名称</span>
+						<input id="field-name" name="name" type="text" maxlength="80" placeholder="例如：主项目" required />
+					</label>
+					<div class="field">
+						<span title="pi 的工具只能在这个目录下读写">工作目录</span>
+						<div class="field-with-btn">
+							<input id="field-cwd" name="cwd" type="text" spellcheck="false" aria-label="工作目录" placeholder="/home/me/Projects/my-app" required />
+							<button id="field-cwd-browse" class="btn ghost nowrap" type="button" title="从文件夹列表里选">选择…</button>
+						</div>
+					</div>
+					<div class="field-row">
+						<label class="field">
+							<span>监听地址</span>
+							<input id="field-host" name="host" type="text" spellcheck="false" placeholder="127.0.0.1" required />
+						</label>
+						<label class="field narrow">
+							<span>端口</span>
+							<input id="field-port" name="port" type="number" min="1" max="65535" inputmode="numeric" required />
+						</label>
+					</div>
+					<label class="field">
+						<span title="可选，传给 server.js 的 --pi-args">额外 pi 参数</span>
+						<input id="field-piargs" name="piArgs" type="text" spellcheck="false" placeholder='例如：--provider deepseek --model deepseek-flash' />
+					</label>
+					<label class="check" title="固定退避：1s → 2s → 4s → 8s → 16s">
+						<input id="field-autorestart" type="checkbox" checked />
+						<span>进程意外退出时自动重拉</span>
+					</label>
+					<label class="check" id="start-on-create-row">
+						<input id="field-start" type="checkbox" />
+						<span>创建后立即启动</span>
+					</label>
+					<label class="check hidden" id="restart-row">
+						<input id="field-restart" type="checkbox" />
+						<span>保存后重启，让工作目录 / 地址 / 端口立即生效</span>
+					</label>
+					<p class="hint" title="pi-web 实例没有鉴权。监听非回环地址前请确认网络边界，或前置 HTTPS / 登录代理。">
+						非回环监听有暴露风险
+					</p>
+					<p id="form-error" class="form-error hidden"></p>
+					<div class="modal-actions">
+						<button type="button" class="btn ghost" id="edit-cancel">取消</button>
+						<button type="submit" class="btn primary" id="edit-save">保存</button>
+					</div>
+				</form>
+			</div>
+		</div>
+
+		<!-- ------------------------------------------------------------ 目录选择 -->
+		<div id="dir-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="dir-title">
+			<div class="modal-card dir-card">
+				<header class="modal-head">
+					<div>
+						<h2 id="dir-title">选择工作目录</h2>
+						<p id="dir-current" class="modal-sub">—</p>
+					</div>
+					<button class="icon-btn" id="dir-close" type="button" aria-label="关闭">✕</button>
+				</header>
+				<div class="dir-bar">
+					<button id="dir-up" class="btn ghost nowrap" type="button" title="上一级">↑ 上级</button>
+					<input id="dir-path" type="text" spellcheck="false" placeholder="/home/me/Projects" />
+					<button id="dir-go" class="btn ghost" type="button">前往</button>
+				</div>
+				<div id="dir-quick" class="dir-quick"></div>
+				<div id="dir-list" class="dir-list" role="group" aria-label="子文件夹"></div>
+				<p id="dir-error" class="form-error hidden"></p>
+				<div class="modal-actions">
+					<button type="button" class="btn ghost" id="dir-cancel">取消</button>
+					<button type="button" class="btn primary" id="dir-choose">选择此文件夹</button>
+				</div>
+			</div>
+		</div>
+
+		<!-- ------------------------------------------------------------ 日志 -->
+		<div id="log-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="log-title">
+			<div class="modal-card wide">
+				<header class="modal-head">
+					<div>
+						<h2 id="log-title">实例日志</h2>
+						<p id="log-path" class="modal-sub"></p>
+					</div>
+					<button class="icon-btn" id="log-close" type="button" aria-label="关闭">✕</button>
+				</header>
+				<div class="log-tools">
+					<button id="log-refresh" class="btn ghost" type="button">刷新</button>
+					<label class="check inline"><input id="log-follow" type="checkbox" checked /><span>自动刷新</span></label>
+				</div>
+				<pre id="log-text" class="log-text" tabindex="0"></pre>
+			</div>
+		</div>
+
+		<!-- ------------------------------------------------------------ 登录 -->
+		<div id="login-modal" class="modal hidden gate" role="dialog" aria-modal="true" aria-labelledby="login-title">
+			<div class="modal-card small login-card">
+				<div class="login-mark">π</div>
+				<header class="modal-head">
+					<div>
+						<h2 id="login-title">登录门户</h2>
+						<p class="modal-sub">管理门户应用与 pi-web 实例的启动、目录与端口</p>
+					</div>
+				</header>
+				<form id="login-form" class="form">
+					<label class="field">
+						<span>用户名</span>
+						<input id="login-username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required />
+					</label>
+					<label class="field">
+						<span>密码</span>
+						<input id="login-password" type="password" autocomplete="current-password" required />
+					</label>
+					<p id="login-error" class="form-error hidden"></p>
+					<div class="modal-actions">
+						<button type="submit" class="btn primary" id="login-submit">登录</button>
+					</div>
+				</form>
+			</div>
+		</div>
+
+		<div id="toast" class="toast hidden" role="status"></div>
+		<script type="module" src="/app.js"></script>
+	</body>
+</html>

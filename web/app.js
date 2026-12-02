@@ -5,6 +5,17 @@ import { renderMarkdown, contentToText } from "./markdown.js";
 const doc = globalThis.document;
 const $ = (id) => doc.getElementById(id);
 
+// 反向代理前缀：管理器把实例挂在 /i/<id>/ 下时，页面里的 /api/* 也要带这段。
+// 直接访问实例端口（页面在 /）时前缀为空，行为不变。
+const BASE_PATH = (() => {
+	try {
+		return new URL(".", doc.baseURI).pathname.replace(/\/+$/, "");
+	} catch {
+		return "";
+	}
+})();
+const withBase = (path) => `${BASE_PATH}${path}`;
+
 const CLIENT_KEY = "pi-web-client-id";
 const CLIENT_CHANNEL = "pi-web-clients";
 const CLIENT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -55,7 +66,6 @@ function randomClientId() {
  */
 let clientId = "";
 let eventSource = null;
-let resolveEventOpen = null;
 
 const claimWaiters = new Map();
 const claimChannel = (() => {
@@ -288,6 +298,33 @@ function watchViewport() {
 	doc.addEventListener("focusin", () => setTimeout(syncViewportHeight, 0));
 }
 
+/**
+ * 提示（toast）从右上角弹出，要落在顶栏下面。顶栏高度会随界面缩放、窄屏控件换行变化，
+ * 所以在 CSS 里写死偏移不靠谱：量出来写进 --toasts-top，样式跟着它走。
+ */
+function syncToastOffset() {
+	const bar = doc.querySelector(".topbar");
+	if (!bar) return;
+	const height = Math.ceil(bar.getBoundingClientRect().height);
+	// 还没布局（高度 0）时别写，免得把 CSS 里的兜底值冲成 0
+	if (height <= 0) return;
+	const root = doc.documentElement;
+	const next = `${height}px`;
+	if (root.style.getPropertyValue("--toasts-top") === next) return;
+	root.style.setProperty("--toasts-top", next);
+}
+
+function watchToastOffset() {
+	syncToastOffset();
+	const bar = doc.querySelector(".topbar");
+	if (bar && typeof ResizeObserver === "function") {
+		// 改缩放 / 旋转 / 窄屏换行都会改顶栏高度，交给 ResizeObserver 跟着跳
+		new ResizeObserver(syncToastOffset).observe(bar);
+		return;
+	}
+	window.addEventListener("resize", syncToastOffset);
+}
+
 // ------------------------------------------------------------ 全屏
 
 /**
@@ -487,7 +524,7 @@ function renderProviderKeyStatus(status) {
 async function loadProviderKeyStatus() {
 	renderProviderKeyStatus(null);
 	try {
-		const res = await fetch("/api/settings/keys");
+		const res = await fetch(withBase("/api/settings/keys"));
 		const payload = await res.json().catch(() => ({}));
 		if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`);
 		providerKeyStatus = payload.providers?.deepseek ?? null;
@@ -503,7 +540,7 @@ async function loadProviderKeyStatus() {
 }
 
 async function saveProviderKey(key) {
-	const res = await fetch(`/api/settings/keys?client=${encodeURIComponent(clientId)}`, {
+	const res = await fetch(withBase(`/api/settings/keys?client=${encodeURIComponent(clientId)}`), {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({ provider: "deepseek", key }),
@@ -1487,7 +1524,7 @@ function messageImages(content) {
 // ------------------------------------------------------------------ helpers
 
 async function api(type, params = {}) {
-	const res = await fetch(`/api/command?client=${encodeURIComponent(clientId)}`, {
+	const res = await fetch(withBase(`/api/command?client=${encodeURIComponent(clientId)}`), {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({ type, ...params }),
@@ -1522,7 +1559,7 @@ function setStatus(text) {
 
 async function respondUi(payload) {
 	try {
-		await fetch(`/api/ui-response?client=${encodeURIComponent(clientId)}`, {
+		await fetch(withBase(`/api/ui-response?client=${encodeURIComponent(clientId)}`), {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify(payload),
@@ -1544,6 +1581,18 @@ function nearBottom() {
 	return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < threshold;
 }
 
+/**
+ * 「回到最新」按钮的显隐：只有离开底部（而且确实还有内容在下面）时才出现。
+ *
+ * 注意别写反：hidden 的条件是「已经在底部」。这个按钮曾经写成 !near，
+ * 结果正好相反——停在底部时显示、往上翻时消失，用户永远等不到它。
+ * 内容根本没得滚（scrollHeight <= clientHeight）时当然也不该出现。
+ */
+function updateJumpButton() {
+	if (!jumpBtn) return;
+	jumpBtn.classList.toggle("hidden", nearBottom());
+}
+
 const rafTick = globalThis.requestAnimationFrame
 	? (cb) => globalThis.requestAnimationFrame(cb)
 	: (cb) => setTimeout(cb, 16);
@@ -1561,12 +1610,19 @@ let stickBottom = true;
  * contain-intrinsic-size 的估算值，于是会这样：滚到底 → 又一批消息进入视口、拿到真实
  * 高度 → scrollHeight 变大 → 刚才那个 scrollTop 就停在了「半山腰」。所以这里逐帧
  * 「读一次高度、写一次 scrollTop」，直到高度不再变化（通常两帧；每帧只读一次布局，
- * 不随消息条数增长）。万一估算差太多、帧数用完还在长，就摘掉 dense 做一次完整布局，
- * 用真实高度定位再戴回去（auto 关键字会记住这一轮的真实尺寸，下次就准了）。
+ * 不随消息条数增长）。
+ *
+ * 万一估算差太多、帧数用完还在长，就摘掉 dense 做一次完整布局，用真实高度定位再戴回去。
+ * 注意：把 dense 戴回去的一瞬间 scrollHeight 会缩回估算值，浏览器会把 scrollTop 钳回
+ * 前面去（Chrome 实测：4000px 的会话被钳回 107px）。所以兜底之后必须重置帧数继续逐帧
+ * 钉，不能像旧实现那样只补一帧就收手——否则长会话就永远停在顶部。
  */
 const PIN_MAX_FRAMES = 16;
 let pinToken = 0;
 let pinning = false;
+// dense 模式下是否已经做过一次完整布局：contain-intrinsic-size: auto 的真实尺寸
+// 要等一整轮布局后才会被记住，记住之后就不用每次钉底都重排一遍。
+let denseMeasured = false;
 
 /** 用户自己动了（滚轮/触摸滚动）：立刻停手，别把人家拽回底部 */
 function cancelPin() {
@@ -1582,20 +1638,47 @@ function pinToBottom() {
 	pinning = true;
 	let last = -1;
 	let frames = 0;
+	let fullLayoutDone = false;
 	const step = () => {
 		if (token !== pinToken) return; // 来了新的重绘，或者用户自己滚了
 		const height = messagesEl.scrollHeight; // 每帧只读一次布局
 		messagesEl.scrollTop = height; // 写位置不会再触发重排
-		const stable = height === last;
+		// 到没到底不能只看高度稳没稳：高度没变但被估算高度钳住时也没到底
+		const atBottom = messagesEl.scrollTop + messagesEl.clientHeight >= height - 1;
+		const stable = atBottom && height === last;
 		last = height;
 		frames += 1;
 		if (stable) {
+			// dense 下的估算高度可能远小于真实高度（一个气泡里塞了几百个块），
+			// 这时「高度稳定 + 已在估算底部」只是假象：底部下面的消息根本没渲染。
+			// 完整布局一次拿到真实高度，下一帧真实尺寸就会被记住，再逐帧钉到真底部。
+			if (!S.streaming && !fullLayoutDone && !denseMeasured && messagesEl.classList.contains("dense")) {
+				fullLayoutDone = true;
+				denseMeasured = true;
+				frames = 0;
+				last = -1;
+				pinWithFullLayout();
+				rafTick(step);
+				return;
+			}
 			pinning = false;
+			updateJumpButton();
 			return;
 		}
 		if (frames >= maxFrames) {
+			// 估算高度和真实高度差太多，逐帧追不上：完整布局一次（只能做一次），
+			// 然后重新开始逐帧钉（戴回 dense 后的位置修正就在新一轮里完成）。
+			if (!S.streaming && !fullLayoutDone && messagesEl.classList.contains("dense")) {
+				fullLayoutDone = true;
+				denseMeasured = true;
+				frames = 0;
+				last = -1;
+				pinWithFullLayout();
+				rafTick(step);
+				return;
+			}
 			pinning = false;
-			if (!S.streaming) pinWithFullLayout(token);
+			updateJumpButton();
 			return;
 		}
 		rafTick(step);
@@ -1603,8 +1686,11 @@ function pinToBottom() {
 	step();
 }
 
-/** 兜底：估算高度和真实高度差太多时，完整布局一次再定位 */
-function pinWithFullLayout(token) {
+/**
+ * 兜底：估算高度和真实高度差太多时，摘掉 dense 完整布局一次再定位。
+ * 调用方负责在下一帧继续逐帧钉（戴回 dense 会把 scrollTop 钳回前面）。
+ */
+function pinWithFullLayout() {
 	const dense = messagesEl.classList.contains("dense");
 	try {
 		if (dense) messagesEl.classList.remove("dense");
@@ -1612,10 +1698,6 @@ function pinWithFullLayout(token) {
 	} finally {
 		if (dense) messagesEl.classList.add("dense");
 	}
-	rafTick(() => {
-		if (token !== pinToken) return;
-		messagesEl.scrollTop = messagesEl.scrollHeight;
-	});
 }
 
 /**
@@ -1632,9 +1714,11 @@ function beginBatchRender() {
 function endBatchRender() {
 	batchDepth = Math.max(0, batchDepth - 1);
 	if (batchDepth > 0) return;
-	// 重绘完就是「从头翻到最新」：停在底部，并跟到布局稳定为止
-	stickBottom = true;
-	scrollToBottom(true);
+	// 只在用户本来就待在底部时才滚回去。断线重连 / 回到前台会整段重绘，
+	// 这时用户可能正翻着历史：把他拽到最新是纯粹的打扰。
+	// 切会话 / 新对话由调用方先把 stickBottom 设回 true。
+	if (stickBottom) scrollToBottom(true);
+	else updateJumpButton();
 }
 
 function scrollToBottom(force = false) {
@@ -1812,16 +1896,76 @@ function toolArgSummary(name, args) {
 	return json === "{}" ? "" : json.length > 160 ? `${json.slice(0, 160)}…` : json;
 }
 
-function ensureToolData(id, name, args) {
+/**
+ * 半截调用参数：流式中途 / 被中止的工具调用，pi 只留下 `arguments: {}` 和一段
+ * `argumentsError`（里面带着已经收到的 JSON 原文）。把它们抠出来，卡片就不至于
+ * 只剩一个「运行中」的壳子——用户至少能看到想到一半的命令。
+ */
+function rawToolArgs(block) {
+	if (!block || typeof block !== "object") return "";
+	if (typeof block._raw === "string" && block._raw.trim()) return block._raw;
+	const err = block.argumentsError;
+	if (typeof err === "string") {
+		const marker = "Received arguments:";
+		const index = err.indexOf(marker);
+		if (index !== -1) return err.slice(index + marker.length).trim();
+	}
+	return "";
+}
+
+/** 把半截 JSON 参数压成一行命令预览（优先取 `"command": "…` 之后的部分） */
+function previewRawArgs(raw) {
+	if (!raw) return "";
+	const match = /"command"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(raw);
+	const text = match ? match[1] : raw;
+	return text
+		.replace(/\\n/g, " ")
+		.replace(/\\t/g, " ")
+		.replace(/\\"/g, '"')
+		.replace(/\\\\/g, "\\")
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
+function ensureToolData(id, name, args, raw) {
 	if (!id) return null;
 	let state = toolData.get(id);
 	if (!state) {
-		state = { status: "running", output: "", name: name || "tool", durationMs: null };
+		state = { status: "running", output: "", name: name || "tool", durationMs: null, args: null, rawArgs: "" };
 		toolData.set(id, state);
 	}
 	if (name) state.name = name;
-	if (args) toolSummary.set(id, toolArgSummary(name, args));
+	if (args) {
+		// 流式重绘时 arguments 还是 {}：别拿空对象盖掉已经收到的完整参数
+		const empty = typeof args === "object" && !Array.isArray(args) && Object.keys(args).length === 0;
+		if (!empty || !state.args) {
+			state.args = args;
+			toolSummary.set(id, toolArgSummary(name || state.name, args));
+		}
+	}
+	if (raw && !state.rawArgs) state.rawArgs = String(raw);
 	return state;
+}
+
+/** 展开工具卡时显示的完整调用参数：bash 直接给命令，其余工具给格式化参数 */
+function toolCallDetail(args, raw = "", status = "") {
+	if (args && typeof args === "object" && typeof args.command === "string" && args.command.trim()) {
+		return `$ ${args.command}`;
+	}
+	if (raw) {
+		const preview = previewRawArgs(raw);
+		const body = preview ? `$ ${preview}` : raw;
+		return status === "aborted" ? `${body}\n\n（调用已中止，参数没有收完整）` : body;
+	}
+	if (!args || typeof args !== "object" || !Object.keys(args).length) {
+		return status === "aborted" ? "（调用已中止，没有收到参数）" : "";
+	}
+	try {
+		const json = JSON.stringify(args, null, 2);
+		return json === "{}" ? "" : json;
+	} catch {
+		return "";
+	}
 }
 
 function ensureToolCard(id) {
@@ -1834,7 +1978,7 @@ function ensureToolCard(id) {
 		'<div class="tool-head"><span class="tool-status"></span>' +
 		'<span class="tool-name"></span><span class="tool-arg"></span>' +
 		'<span class="tool-meta"></span></div>' +
-		'<div class="tool-body"><pre></pre></div>';
+		'<div class="tool-body"><div class="tool-cmd"></div><pre></pre></div>';
 	el.querySelector(".tool-head").addEventListener("click", () => el.classList.toggle("open"));
 	toolEls.set(id, el);
 	updateToolCard(id);
@@ -1855,9 +1999,24 @@ function updateToolCard(id) {
 	const status = el.querySelector(".tool-status");
 	status.className = `tool-status ${state.status === "running" ? "running" : state.status}`;
 	el.querySelector(".tool-name").textContent = state.name || "tool";
-	el.querySelector(".tool-arg").textContent = toolSummary.get(id) || "";
+	// 中止 / 流式中途的调用没有完整参数，用收到的半截命令兜底，别留一行空白
+	el.querySelector(".tool-arg").textContent = toolSummary.get(id) || previewRawArgs(state.rawArgs) || "";
+	const seconds = state.durationMs != null ? `${(state.durationMs / 1000).toFixed(1)}s` : "";
 	el.querySelector(".tool-meta").textContent =
-		state.status === "running" ? "运行中" : state.durationMs != null ? `${(state.durationMs / 1000).toFixed(1)}s` : "";
+		state.status === "running"
+			? "运行中"
+			: state.status === "aborted"
+				? seconds
+					? `${seconds} · 已中止`
+					: "已中止"
+				: seconds;
+	// 展开后先把这次调用的完整命令摊开，再看输出
+	const cmdEl = el.querySelector(".tool-cmd");
+	if (cmdEl) {
+		const detail = toolCallDetail(state.args, state.rawArgs, state.status);
+		cmdEl.textContent = detail;
+		cmdEl.hidden = !detail;
+	}
 	const pre = el.querySelector("pre");
 	pre.textContent = state.output || "";
 	pre.classList.toggle("error", state.status === "error");
@@ -1875,6 +2034,25 @@ function updateToolCard(id) {
 	} else if (imagesEl) {
 		imagesEl.remove();
 	}
+}
+
+/** 把还在「运行中」的工具卡标成已中止：这些调用不会再跑完了，别让它们永远转圈 */
+function markToolsAborted(ids) {
+	let changed = false;
+	for (const id of ids) {
+		if (!id) continue;
+		const state = toolData.get(id);
+		if (!state || state.status !== "running") continue;
+		state.status = "aborted";
+		updateToolCard(id);
+		changed = true;
+	}
+	return changed;
+}
+
+/** 一轮结束时的兜底：事件丢了 / 进程被杀了，卡片也可能还停在「运行中」 */
+function abortStaleTools(scope = messagesEl) {
+	markToolsAborted([...scope.querySelectorAll(".tool[data-tool-id]")].map((el) => el.dataset.toolId));
 }
 
 function toolResultText(result) {
@@ -2014,11 +2192,19 @@ function foldProcessGroup(turn) {
  */
 function finishTurn(turn, { keepTail = false } = {}) {
 	if (!turn) return;
+	// 这一轮有没有正文？只跑了思考 / 工具调用、或者被中止的轮次没有正文，
+	// 如果照样把「过程」折叠起来，整轮就只剩一行「▸ 过程 46 段思考 · 68 次工具调用」，
+	// 打开历史会话看起来像是什么都没加载出来。这种轮次保持展开，让内容可见。
+	const hasText = !!turn.el.querySelector(".md");
 	for (const group of turn.el.querySelectorAll(".process")) {
 		group.classList.remove("live");
 		group.querySelector(".process-label").textContent = "过程";
 		updateProcessSummary(group);
-		if (group.dataset.userOpen !== "1") group.open = false;
+		if (hasText) {
+			if (group.dataset.userOpen !== "1") group.open = false;
+		} else if (group.dataset.userOpen !== "0") {
+			group.open = true;
+		}
 	}
 	const tail = turn.body.lastElementChild;
 	if (keepTail && tail?.classList.contains("process")) {
@@ -2114,6 +2300,13 @@ function renderAssistant(message, opts = {}) {
 		? message.content
 		: [{ type: "text", text: String(message.content ?? "") }];
 
+	// 中止时 pi 给出的消息里只剩 arguments: {} + argumentsError：从流式累积的
+	// 半截参数里也能找回那半条命令，比只显示「已中止」有用。
+	const liveRaw = new Map();
+	for (const liveBlock of S.live?.msg?.content || []) {
+		if (liveBlock?.type === "toolCall" && liveBlock._raw) liveRaw.set(liveBlock.id, liveBlock._raw);
+	}
+
 	for (const block of blocks) {
 		if (!block) continue;
 		if (block.type === "text") {
@@ -2134,7 +2327,7 @@ function renderAssistant(message, opts = {}) {
 			if (details.open) scrollTargets.push(details.querySelector(".thinking-body"));
 			rendered += 1;
 		} else if (block.type === "toolCall") {
-			ensureToolData(block.id, block.name, block.arguments);
+			ensureToolData(block.id, block.name, block.arguments, rawToolArgs(block) || liveRaw.get(block.id) || "");
 			const card = ensureToolCard(block.id);
 			// 已渲染过的工具卡（上一条消息里就提交了）不要重复插一次
 			if (!card.isConnected) appendProcess(turn, card);
@@ -2143,6 +2336,9 @@ function renderAssistant(message, opts = {}) {
 	}
 
 	if (message.stopReason === "error" || message.stopReason === "aborted") {
+		// 这条消息里的工具调用不可能再跑完了（被中止 / 报错）：卡片不能永远停在「运行中」。
+		// 参数没收全的那种（arguments 还是 {}）到这里也会变成「已中止」，并把收到的半截命令摊出来。
+		markToolsAborted(blocks.filter((block) => block?.type === "toolCall").map((block) => block.id));
 		const note = doc.createElement("div");
 		note.className = "error-box";
 		note.textContent =
@@ -2169,6 +2365,22 @@ function renderAssistant(message, opts = {}) {
 
 	scrollToBottom();
 	return turn;
+}
+
+/**
+ * 历史回放里没有正文的轮次把「过程」展开。
+ *
+ * 同一轮里出现「已中止 / 请求失败」会先折叠一次过程块，之后这段过程块所在的
+ * turn 已经被下一条 user 消息丢掉，finishTurn 不会再碰到它——所以历史重绘完
+ * 要整体扫一遍：只留一行折叠标题的轮次，全展开。
+ */
+function revealTextlessTurns(scope = messagesEl) {
+	for (const bubble of scope.querySelectorAll(".msg.assistant")) {
+		if (bubble.querySelector(".md")) continue;
+		for (const group of bubble.querySelectorAll(".process")) {
+			if (group.dataset.userOpen !== "0") group.open = true;
+		}
+	}
 }
 
 function appendUser(message) {
@@ -2428,6 +2640,8 @@ function onEvent(record) {
 			S.goalProposal = null;
 			// 一轮结束：把还开着的「过程」收起来，只留正文
 			finishTurn(S.turn);
+			// 终止 / 进程被杀时可能没有 tool_execution_end：别让卡片永远停在「运行中」
+			abortStaleTools();
 			setBusy(false);
 			setStatus("");
 			paintStats();
@@ -2621,7 +2835,7 @@ async function probeServer(timeoutMs = LINK_CFG.probeTimeoutMs) {
 	const ctrl = new AbortController();
 	const timer = setTimeout(() => ctrl.abort(), timeoutMs);
 	try {
-		const res = await fetch(`/api/ping?client=${encodeURIComponent(clientId || "")}`, {
+		const res = await fetch(withBase(`/api/ping?client=${encodeURIComponent(clientId || "")}`), {
 			cache: "no-store",
 			signal: ctrl.signal,
 		});
@@ -2690,15 +2904,41 @@ function startLinkWatchdog() {
 	window.addEventListener("online", () => linkTick());
 }
 
+// 等 EventSource 打开的上限：超过就当作「事件流暂时不可用」，先继续渲染。
+const SSE_OPEN_TIMEOUT_MS = 2000;
+
 function connectEvents({ syncOnOpen = true } = {}) {
 	eventSource?.close();
-	const source = new EventSource(`/api/events?client=${encodeURIComponent(clientId)}`);
+	const source = new EventSource(withBase(`/api/events?client=${encodeURIComponent(clientId)}`));
 	eventSource = source;
+	// EventSource 没有超时：连接被浏览器连接数打满、代理卡住、页面被冻结时，
+	// onopen / onerror 都可能永远不来。切会话时如果在这里无限等下去，
+	// switch_session 和 syncConversation 永远执行不到，页面就只剩空白。
+	// 所以最多等 SSE_OPEN_TIMEOUT_MS，之后先继续走（历史先铺出来），
+	// 连接晚到再补一次同步。
+	let settle = () => {};
+	let settled = false;
+	let timedOut = false;
+	let timer = null;
+	const finish = () => {
+		if (settled) return;
+		settled = true;
+		clearTimeout(timer);
+		settle();
+	};
 	const opened = new Promise((resolve) => {
-		resolveEventOpen = resolve;
+		settle = resolve;
 	});
+	timer = setTimeout(() => {
+		timedOut = true;
+		finish();
+	}, SSE_OPEN_TIMEOUT_MS);
+	timer.unref?.();
 	source.onopen = () => {
-		if (S.everConnected && syncOnOpen) {
+		const late = timedOut;
+		finish();
+		// 超时后连接才打开：补一次同步，别漏掉等待期间的事件
+		if (S.everConnected && (syncOnOpen || late)) {
 			syncConversation().catch((err) => toast(err.message));
 			refreshSessionList().catch(() => {});
 		}
@@ -2706,6 +2946,8 @@ function connectEvents({ syncOnOpen = true } = {}) {
 		markSseAlive();
 	};
 	source.onerror = () => {
+		// 连不上也别让调用方（切会话）卡死：继续走，后续由看门狗重连
+		finish();
 		// 别把已经诊断出来的「被冻结 / 已退出」覆盖成含糊的「重连中」
 		if (LINK.mode !== "frozen" && LINK.mode !== "dead") setLink("reconnecting");
 	};
@@ -2732,6 +2974,8 @@ async function adoptClient(id) {
 /** 把整个页面切到另一个 pi 进程（client id）上，界面状态全部重建 */
 async function switchToClient(id) {
 	if (!validClientId(id)) return false;
+	// 换进程前作废还在飞的旧同步：它读的是上一个 pi 进程的会话。
+	invalidateConversationSync();
 	clientId = id;
 	writeClientKey(id);
 	// 旧进程的界面状态全部作废，由新连上的快照重建
@@ -2746,14 +2990,19 @@ async function switchToClient(id) {
 	S.commands = [];
 	S.commandsLoaded = false;
 	resetStats();
+	// 接管 / 换进程 = 换会话：从头看图，停在最新
+	stickBottom = true;
 	setBusy(false);
 	setStatus("");
 	hideCommandMenu();
 	messagesEl.replaceChildren();
+	denseMeasured = false;
 	toolData.clear();
 	toolEls.clear();
 	toolSummary.clear();
-	await connectEvents({ syncOnOpen: false });
+	// 换完进程立刻铺会话，不等事件流打开：切换会话不能依赖 SSE 可用
+	// （连接数打满 / 代理卡住时 onopen 可能很久都不来）。快照晚到会自己渲染。
+	connectEvents({ syncOnOpen: false });
 	await syncConversation();
 	await refreshSessionList();
 	return true;
@@ -2823,7 +3072,8 @@ function applySnapshot(snapshot) {
 	if (!S.live) startLive();
 	S.live.msg = message;
 	renderAssistant(message, { turn: S.live.turn, live: true, streaming: true });
-	scrollToBottom(true);
+	// 快照也会在断线重连时重放：用户往上翻着看历史就别抢滚动条
+	scrollToBottom();
 }
 
 async function loadModels() {
@@ -3128,7 +3378,38 @@ function applyStats(stats) {
 	paintStats();
 }
 
+// ------------------------------------------------------------ 同步的先后顺序
+//
+// pi 的 RPC 命令是**并发处理**的（每条命令各自 await），所以两次全量同步的
+// 响应不保证按发起顺序回来：SSE 重连 / 回到前台触发的后台同步，可能在用户
+// 切到历史会话之后才返回旧会话的 get_messages，把刚铺好的历史整段抹掉，
+// 只剩一个空状态（刷新后又正常，因为刷新只发起一次同步）。
+//
+// 因此每次同步领一个编号，只有「最新的一次」且「期间没有换会话」才允许写 DOM。
+let syncGen = 0;
+let sessionEpoch = 0;
+
+/** 换会话 / 换 pi 进程前调用：正在飞的旧同步结果一律作废 */
+function invalidateConversationSync() {
+	sessionEpoch += 1;
+}
+
+// get_state.messageCount 与 get_messages 取自同一次会话状态；两者不一致说明
+// 这组命令中间夹了一次切会话（命令并发处理），补一次同步把历史读回来。
+let resyncTimer = null;
+let emptyResyncs = 0;
+function scheduleResync(delayMs = 200) {
+	if (resyncTimer) return;
+	resyncTimer = setTimeout(() => {
+		resyncTimer = null;
+		syncConversation().catch(() => {});
+	}, delayMs);
+	resyncTimer.unref?.();
+}
+
 async function syncConversation() {
+	const gen = ++syncGen;
+	const epoch = sessionEpoch;
 	// 这四个命令互不依赖：一起发出去，一次往返就能全部拿回来。
 	// 切历史会话时不再 4 次串行等待（冷启动时尤其明显）。
 	const [stateRes, messagesRes, levelsRes, statsRes] = await Promise.allSettled([
@@ -3137,6 +3418,8 @@ async function syncConversation() {
 		api("get_available_thinking_levels"),
 		api("get_session_stats"),
 	]);
+	// 已经被更新的一次同步取代，或者期间换了会话：这份结果属于旧状态，不能画。
+	if (gen !== syncGen || epoch !== sessionEpoch) return;
 	if (stateRes.status === "rejected") throw stateRes.reason;
 	if (messagesRes.status === "rejected") throw messagesRes.reason;
 
@@ -3151,6 +3434,17 @@ async function syncConversation() {
 
 	const messages = messagesRes.value?.messages || [];
 
+	// 防御：命令并发处理时，get_messages 可能读到切换前的旧会话（空），
+	// 而 get_state 已经拿到新会话（messageCount > 0）。这时先按现有数据画，
+	// 再补一次同步，别让历史会话停在「空」的状态。最多连补 3 次，避免空转。
+	const expectedCount = typeof state?.messageCount === "number" ? state.messageCount : null;
+	if (expectedCount > 0 && messages.length === 0 && emptyResyncs < 3) {
+		emptyResyncs += 1;
+		scheduleResync();
+	} else if (messages.length > 0) {
+		emptyResyncs = 0;
+	}
+
 	// 刷新/重连后没法重算速度，但缓存命中率可以从最后一条 assistant 的 usage 得到
 	const latestAssistant = [...messages].reverse().find((m) => m.role === "assistant" && m.usage);
 	if (latestAssistant) noteUsage(latestAssistant.usage);
@@ -3159,12 +3453,21 @@ async function syncConversation() {
 	// 不能被这次全量重绘抹掉，否则要等下一条 delta 才重新出现，看起来像「输出丢了」。
 	const liveMessage = S.live?.msg && S.live.msg.content?.length ? S.live.msg : null;
 
+	// 用户正在上面翻历史（stickBottom=false）时，这次重绘多半是断线重连 / 回到前台：
+	// 记住位置，重绘完放回原处，不要把人丢回顶部或拽回底部。
+	const restoreTop = stickBottom ? null : messagesEl.scrollTop;
+
 	beginBatchRender();
 	try {
 		// 很长的会话让屏外的消息跳过布局/绘制（见 styles.css 里的 .messages.dense）；
 		// 要在最后滚动之前生效，否则会按旧布局滚一次再重排。
-		messagesEl.classList.toggle("dense", messages.length >= 60);
+		// 阈值看「轮数」而不是原始 message 数：一个 turn 里可能有几十条
+		// assistant/toolResult，但只渲染成一两个气泡；只有气泡够多时跳过布局才划算。
+		// （几个巨大气泡反而会被 12rem 的估算高度坑得滚不到底。）
+		const turnCount = messages.filter((message) => message.role === "user").length;
+		messagesEl.classList.toggle("dense", turnCount >= 30);
 		messagesEl.replaceChildren();
+		denseMeasured = false;
 		toolData.clear();
 		toolEls.clear();
 		toolSummary.clear();
@@ -3177,6 +3480,10 @@ async function syncConversation() {
 		// 最后那段过程就是这次 run 正在做的事，要展开并标成「处理中」——
 		// 此刻 pi 多半在跑工具（快照里没有半截消息），别让用户回来只看到一坨折叠块。
 		finishTurn(S.turn, { keepTail: Boolean(liveMessage) || isRunActive(state, S.snapshot) });
+		revealTextlessTurns();
+		// 没在跑的话，历史里那些没有 toolResult 的工具调用就是当时中断掉的：
+		// 它们不能继续显示「运行中」（旧会话里被中止的 bash 卡就是这样）
+		if (!liveMessage && !isRunActive(state, S.snapshot)) abortStaleTools();
 		if (liveMessage) {
 			startLive();
 			S.live.msg = liveMessage;
@@ -3187,6 +3494,11 @@ async function syncConversation() {
 		if (S.snapshot) applySnapshot(S.snapshot);
 	} finally {
 		endBatchRender();
+	}
+
+	if (restoreTop != null && !stickBottom) {
+		messagesEl.scrollTop = restoreTop;
+		updateJumpButton();
 	}
 
 	const firstUser = messages.find((m) => m.role === "user");
@@ -3224,7 +3536,7 @@ function markActiveSession(path = S.sessionFile) {
 async function refreshSessionList() {
 	const list = $("session-list");
 	try {
-		const payload = await fetch("/api/sessions", { cache: "no-store" }).then((r) => r.json());
+		const payload = await fetch(withBase("/api/sessions"), { cache: "no-store" }).then((r) => r.json());
 		const sessions = payload.sessions || [];
 		// 内容没变就只改高亮：侧边栏没必要每 15 秒重建一遍 DOM
 		const fingerprint = sessions
@@ -3383,6 +3695,7 @@ async function abortRun() {
  * 侧边栏里依旧是「运行中」，点一下就能回去。
  */
 async function newChat() {
+	invalidateConversationSync();
 	if (S.busy || S.streaming) {
 		try {
 			// 静默换进程：新对话本身就是反馈，旧会话在侧边栏显示「运行中」，
@@ -3397,6 +3710,8 @@ async function newChat() {
 	S.snapshot = null;
 	S.live = null;
 	resetStats();
+	// 新对话 / 切会话：从最新（空）开始，不沿用上个会话的阅读位置
+	stickBottom = true;
 	try {
 		const data = await api("new_session");
 		if (data?.cancelled) {
@@ -3413,6 +3728,9 @@ async function newChat() {
 
 async function switchSession(sessionPath) {
 	if (sessionPath === S.sessionFile) return;
+	// 从这一刻起，旧会话的同步结果全部作废（切会话命令是异步的，慢一点时
+	// 后台同步可能带着旧会话的 get_messages 在之后返回）。
+	invalidateConversationSync();
 	// 当前会话还在跑 run：不打断它，换一个新进程去打开目标会话
 	if (S.busy || S.streaming) {
 		await switchToClient(randomClientId());
@@ -3421,6 +3739,8 @@ async function switchSession(sessionPath) {
 		S.live = null;
 		resetStats();
 	}
+	// 切到另一个会话：直接停在最新一条（别把上一个会话的滚动位置带过来）
+	stickBottom = true;
 	try {
 		const data = await api("switch_session", { sessionPath });
 		if (data?.cancelled) {
@@ -3488,6 +3808,7 @@ async function deleteSession(session) {
 
 	const isCurrent = session.path === S.sessionFile;
 	if (isCurrent) {
+		invalidateConversationSync();
 		resetStats();
 		try {
 			const data = await api("new_session");
@@ -3500,7 +3821,7 @@ async function deleteSession(session) {
 
 	try {
 		const url = `/api/sessions?path=${encodeURIComponent(session.path)}&client=${encodeURIComponent(clientId)}`;
-		const res = await fetch(url, { method: "DELETE" });
+		const res = await fetch(withBase(url), { method: "DELETE" });
 		const payload = await res.json().catch(() => ({}));
 		if (!res.ok) {
 			// 405 说明这个 server 还是没加删除接口的旧版（改完代码没重启）
@@ -4096,6 +4417,7 @@ function boot() {
 		settingsNeedPersist = false;
 	}
 	watchViewport();
+	watchToastOffset();
 
 	$("composer").addEventListener("submit", (event) => {
 		event.preventDefault();
@@ -4407,10 +4729,9 @@ function boot() {
 		scrollToBottom(true);
 	});
 	messagesEl.addEventListener("scroll", () => {
-		const near = nearBottom();
 		// 钉底部的过程中滚动是我们自己触发的，别把 stick 标记写坏
-		if (!pinning) stickBottom = near;
-		jumpBtn.classList.toggle("hidden", !near);
+		if (!pinning) stickBottom = nearBottom();
+		updateJumpButton();
 	});
 	// 滚轮 / 手指滑动 / 拖滚动条是明确的「我要看上面」：别再用 pinToBottom 拽回来
 	for (const type of ["wheel", "touchmove"]) {
@@ -4452,7 +4773,7 @@ function boot() {
 			connectEvents();
 			startLinkWatchdog();
 			// 信息/模型列表/会话内容互不依赖：并行拉，页面不用串着等
-			const infoPromise = fetch("/api/info")
+			const infoPromise = fetch(withBase("/api/info"))
 				.then((r) => r.json())
 				.catch(() => null);
 			const modelsPromise = loadModels();

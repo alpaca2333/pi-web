@@ -3,19 +3,37 @@
 # pi-web 后台启动脚本（Termux / Linux / macOS 通用）
 #
 #   ./piweb.sh install          初始化：npm 依赖 + pi CLI + tools/plugins.txt 里的插件（可重复跑）
-#   ./piweb.sh start            后台启动（已在运行就直接报告，不会起第二份）
-#   ./piweb.sh start --replace  先清掉本目录手动启动的旧 node server.js 再启动
-#   ./piweb.sh stop             停止（SIGTERM，5 秒后仍在就 SIGKILL）
-#   ./piweb.sh restart          停 + 起（改了 server.js 之后用这个）
-#   ./piweb.sh status           进程 / 端口 / 工作目录 / 正在跑的会话数
-#   ./piweb.sh logs             跟踪日志（Ctrl-C 只退出 tail，不影响服务）
-#   ./piweb.sh run              前台运行，方便看报错
+#   ./piweb.sh start            后台启动管理器（默认 0.0.0.0:80；实例由管理器启停）
+#   ./piweb.sh stop             停止管理器（不会停止它托管的 pi-web 实例）
+#   ./piweb.sh restart          停 + 起管理器
+#   ./piweb.sh status           管理器状态 + 被管实例列表
+#   ./piweb.sh logs             跟踪管理器日志（Ctrl-C 只退出 tail，不影响服务）
+#   ./piweb.sh run              前台运行管理器，方便看报错
 #
-# 额外参数会原样传给 server.js，例如：
-#   ./piweb.sh start --port 4400 --cwd ~/Projects/my-app --pi-args "--provider deepseek"
+#   ./piweb.sh instance start   直接启动单个 pi-web（旧行为，不经过管理器）
+#   ./piweb.sh instance stop    停止这个单实例
+#   ./piweb.sh instance restart 重启这个单实例
+#   ./piweb.sh instance status  单实例的进程 / 端口 / 工作目录 / 会话数
+#   ./piweb.sh instance logs    跟踪单实例日志
+#   ./piweb.sh instance run     前台运行单实例
 #
-# 环境变量：PI_WEB_PORT / PI_WEB_HOST（与 server.js 一致）
+#   ./piweb.sh manager start    等价于 ./piweb.sh start（显式写法）
+#   ./piweb.sh manager stop     等价于 ./piweb.sh stop
+#   ./piweb.sh manager status   等价于 ./piweb.sh status
+#   ./piweb.sh manager logs     等价于 ./piweb.sh logs
+#   ./piweb.sh manager run      等价于 ./piweb.sh run
+#
+# 额外参数：默认命令的参数给管理器，instance 的参数给 server.js，例如：
+#   PI_WEB_MANAGER_USERNAME=admin PI_WEB_MANAGER_PASSWORD=... ./piweb.sh start
+#   ./piweb.sh instance start --port 4400 --cwd ~/Projects/my-app --pi-args "--provider deepseek"
+#   ./piweb.sh start --host 0.0.0.0 --port 80 --state-dir ~/.local/state/pi-web/manager
+#
+# 环境变量：PI_WEB_PORT / PI_WEB_HOST（instance 命令与 server.js 一致）
 #           PI_WEB_STATE_DIR   pid 与日志目录，默认 ~/.local/state/pi-web
+#           PI_WEB_MANAGER_PORT / PI_WEB_MANAGER_HOST  管理器监听地址，默认 0.0.0.0:80
+#           PI_WEB_MANAGER_STATE_DIR  实例清单与运行时目录，默认 $PI_WEB_STATE_DIR/manager
+#           PI_WEB_MANAGER_USERNAME / PI_WEB_MANAGER_PASSWORD  控制台登录（默认 alpaca / Yakamoz123，建议改掉）
+#           PI_WEB_MANAGER_PASSWORD_HASH  密码哈希（node tools/manager-password.mjs 生成，优先于明文）
 #           PI_WEB_NO_WAKELOCK=1  不申请 Termux 唤醒锁（默认申请，避免息屏被杀）
 #           PI_WEB_NO_BOOTSTRAP=1 start/run 时不再自动补装 pi 和插件
 #           PI_WEB_PI_PKG      pi 的 npm 包名，默认 @earendil-works/pi-coding-agent
@@ -27,11 +45,21 @@ set -uo pipefail
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NODE_BIN="${PI_WEB_NODE:-$(command -v node || true)}"
 STATE_DIR="${PI_WEB_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/pi-web}"
+MANAGER_DIR_DEFAULT="$STATE_DIR/manager"
 PID_FILE="$STATE_DIR/piweb.pid"
 LOG_FILE="$STATE_DIR/piweb.log"
 MAX_LOG_BYTES=$((5 * 1024 * 1024))
 WAIT_START_SECONDS=10
 WAIT_STOP_SECONDS=5
+
+# 管理器默认监听与默认登录。改密码建议用环境变量 / --password / --password-hash 覆盖，
+# 不要把这里的默认凭据暴露到不可信网络（脚本只对当前用户可读也无济于事）。
+MANAGER_DEFAULT_HOST=0.0.0.0
+MANAGER_DEFAULT_PORT=80
+MANAGER_DEFAULT_USERNAME=alpaca
+MANAGER_DEFAULT_PASSWORD='Yakamoz123'
+# Yakamoz123 的 scrypt 哈希（和明文二选一，交给 manager.js 时优先用哈希）
+MANAGER_DEFAULT_PASSWORD_HASH='scrypt$16384$8$1$exD9qJJ72cNycBODnTO5RQ==$ayApF3N2YYZeJ/gvYDneDJFaLulLfcW4Ii3+H3D4ObJ6yYUvtqhLP53jKy9eoF+HfePmZ32O5fg3KtqXBIv3lA=='
 
 PLUGIN_LIST_FILE="${PI_WEB_PLUGINS_FILE:-$APP_DIR/tools/plugins.txt}"
 PI_NPM_PKG="${PI_WEB_PI_PKG:-@earendil-works/pi-coding-agent}"
@@ -91,6 +119,14 @@ arg_value() {
 		fi
 	done
 	printf '%s' "$fallback"
+}
+
+arg_present() {
+	local key="$1" i
+	for ((i = 0; i < ${#SERVER_ARGS[@]}; i++)); do
+		[ "${SERVER_ARGS[i]}" = "--$key" ] && return 0
+	done
+	return 1
 }
 
 read_pid() {
@@ -314,7 +350,7 @@ cmd_install() {
 	fi
 
 	ok "初始化完成"
-	dim "启动：$0 start      前台调试：$0 run      查插件：pi list"
+	dim "启动管理器：$0 start      直接启动单实例：$0 instance start      查插件：pi list"
 }
 
 # start / run 前补装缺失的 pi 和插件（幂等；PI_WEB_NO_BOOTSTRAP=1 关掉）
@@ -417,7 +453,7 @@ cmd_start() {
 		waited=$((waited + 1))
 	done
 
-	warn "进程在跑（pid $pid），但 ${WAIT_START_SECONDS}s 内没有响应 /api/info"
+	warn "进程在跑（pid $pid），但 ${WAIT_START_SECONDS}s 内没有响应 /api/auth/status"
 	dim "看日志：$0 logs"
 	return 1
 }
@@ -526,6 +562,265 @@ cmd_logs() {
 	tail -n 60 -f "$LOG_FILE"
 }
 
+# ---------------------------------------------------------------- 管理器
+
+rotate_file() {
+	local file="$1" size
+	[ -f "$file" ] || return 0
+	size="$(wc -c <"$file" 2>/dev/null | tr -dc '0-9')"
+	[ -n "$size" ] || return 0
+	if [ "$size" -gt "$MAX_LOG_BYTES" ]; then
+		mv -f "$file" "$file.1"
+	fi
+}
+
+is_manager_pid() {
+	local pid="$1" cmd cwd
+	cmd="$(cmdline_of "$pid")" || return 0
+	[ -n "$cmd" ] || return 1
+	case "$cmd" in
+		*manager.js*) ;;
+		*) return 1 ;;
+	esac
+	cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null)" || return 0
+	[ "$cwd" = "$APP_DIR" ]
+}
+
+read_manager_pid() {
+	[ -f "$MANAGER_PID_FILE" ] || return 1
+	local pid
+	pid="$(tr -dc '0-9' <"$MANAGER_PID_FILE" 2>/dev/null)"
+	[ -n "$pid" ] || return 1
+	printf '%s' "$pid"
+}
+
+# 公开接口（登录状态 / 探活），不需要 Cookie。
+manager_http_get() {
+	command -v curl >/dev/null 2>&1 || return 1
+	curl -fsS --max-time 3 "$1" 2>/dev/null
+}
+
+# 需要登录的接口：有用户名 + 密码时先登录拿 Cookie，再请求。
+manager_api_get() {
+	local url="$1" jar body auth_url
+	[ -n "${MANAGER_USERNAME:-}" ] && [ -n "${MANAGER_PASSWORD:-}" ] || return 1
+	command -v curl >/dev/null 2>&1 || return 1
+	auth_url="http://$MANAGER_URL_HOST:$MANAGER_PORT/api/auth/login"
+	jar="$(mktemp "${TMPDIR:-/tmp}/piweb-manager-cookie.XXXXXX" 2>/dev/null)" || return 1
+	body="$("$NODE_BIN" -e 'process.stdout.write(JSON.stringify({ username: process.argv[1], password: process.argv[2] }))' "$MANAGER_USERNAME" "$MANAGER_PASSWORD" 2>/dev/null)" || {
+		rm -f "$jar"
+		return 1
+	}
+	if ! curl -fsS --max-time 3 -c "$jar" -X POST -H 'content-type: application/json' --data "$body" "$auth_url" >/dev/null 2>&1; then
+		rm -f "$jar"
+		return 1
+	fi
+	curl -fsS --max-time 3 -b "$jar" "$url" 2>/dev/null
+	local rc=$?
+	rm -f "$jar"
+	return $rc
+}
+
+manager_is_loopback() {
+	case "${1:-}" in
+		127.*|localhost|::1|"[::1]") return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+manager_check_auth() {
+	if manager_is_loopback "$MANAGER_HOST"; then return 0; fi
+	if [ -n "$MANAGER_PASSWORD" ] || [ -n "$MANAGER_PASSWORD_HASH" ]; then return 0; fi
+	if [ "${PI_WEB_MANAGER_ALLOW_UNAUTHENTICATED:-0}" = "1" ]; then return 0; fi
+	err "管理器监听 $MANAGER_HOST:$MANAGER_PORT 需要登录密码"
+	dim "  PI_WEB_MANAGER_USERNAME=admin PI_WEB_MANAGER_PASSWORD='...' $0 start"
+	dim "  或改用回环地址：PI_WEB_MANAGER_HOST=127.0.0.1 PI_WEB_MANAGER_PORT=4500 $0 start"
+	return 1
+}
+
+cmd_manager_run() {
+	need_node
+	[ -f "$APP_DIR/manager.js" ] || die "找不到 $APP_DIR/manager.js"
+	manager_check_auth || return 1
+	ensure_bootstrap || return 1
+	mkdir -p "$MANAGER_STATE_DIR"
+	cd "$APP_DIR" || die "无法进入 $APP_DIR"
+	exec env "${MANAGER_ENV[@]}" "$NODE_BIN" manager.js "${MANAGER_ARGS[@]}"
+}
+
+cmd_manager_start() {
+	need_node
+	[ -f "$APP_DIR/manager.js" ] || die "找不到 $APP_DIR/manager.js"
+	manager_check_auth || return 1
+	ensure_bootstrap || return 1
+	mkdir -p "$MANAGER_STATE_DIR"
+
+	local pid
+	if pid="$(read_manager_pid)" && pid_alive "$pid" && is_manager_pid "$pid"; then
+		if [ "$REPLACE" -eq 1 ]; then
+			warn "先停止旧管理器（pid $pid）"
+			cmd_manager_stop || return 1
+		else
+			ok "管理器已在运行（pid $pid，http://$MANAGER_URL_HOST:$MANAGER_PORT）"
+			return 0
+		fi
+	fi
+	[ -f "$MANAGER_PID_FILE" ] && dim "清理过期 pid 文件"
+	rm -f "$MANAGER_PID_FILE"
+
+	if port_open "$MANAGER_PROBE_HOST" "$MANAGER_PORT"; then
+		err "端口 $MANAGER_PORT 已被占用（$MANAGER_PROBE_HOST），无法启动管理器"
+		dim "  查占用：lsof -i :$MANAGER_PORT"
+		return 1
+	fi
+
+	rotate_file "$MANAGER_LOG_FILE"
+	wake_lock
+
+	cd "$APP_DIR" || die "无法进入 $APP_DIR"
+	dim "启动：node manager.js ${MANAGER_ARGS[*]:-}"
+	env "${MANAGER_ENV[@]}" nohup "$NODE_BIN" manager.js "${MANAGER_ARGS[@]}" >>"$MANAGER_LOG_FILE" 2>&1 &
+	pid=$!
+	printf '%s\n' "$pid" >"$MANAGER_PID_FILE"
+
+	local waited=0
+	while [ "$waited" -lt $((WAIT_START_SECONDS * 10)) ]; do
+		if ! pid_alive "$pid"; then
+			rm -f "$MANAGER_PID_FILE"
+			err "管理器启动失败，日志最后几行："
+			tail -n 20 "$MANAGER_LOG_FILE" >&2
+			return 1
+		fi
+		if manager_http_get "http://$MANAGER_URL_HOST:$MANAGER_PORT/api/auth/status" >/dev/null; then
+			ok "管理器已启动（pid $pid）http://$MANAGER_URL_HOST:$MANAGER_PORT"
+			dim "监听：$MANAGER_HOST:$MANAGER_PORT"
+			if [ -n "${MANAGER_PASSWORD_HASH:-}" ]; then
+				dim "登录用户：${MANAGER_USERNAME:-admin}（使用密码哈希）"
+			elif [ -n "${MANAGER_PASSWORD:-}" ]; then
+				dim "登录用户：${MANAGER_USERNAME:-admin}"
+			else
+				dim "未设置登录密码：仅允许回环地址访问"
+			fi
+			dim "状态目录：$MANAGER_STATE_DIR"
+			dim "日志：$MANAGER_LOG_FILE"
+			return 0
+		fi
+		sleep 0.1
+		waited=$((waited + 1))
+	done
+
+	warn "进程在跑（pid $pid），但 ${WAIT_START_SECONDS}s 内没有响应 /api/auth/status"
+	dim "看日志：$0 manager logs"
+	return 1
+}
+
+cmd_manager_restart() {
+	cmd_manager_stop
+	cmd_manager_start
+}
+
+cmd_manager_stop() {
+	local pid
+	if ! pid="$(read_manager_pid)"; then
+		if port_open "$MANAGER_PROBE_HOST" "$MANAGER_PORT"; then
+			warn "端口 $MANAGER_PORT 有进程在监听，但没有管理器 pid 文件：不会动它"
+			return 1
+		fi
+		wake_unlock
+		ok "管理器没有在运行"
+		return 0
+	fi
+
+	if ! pid_alive "$pid"; then
+		rm -f "$MANAGER_PID_FILE"
+		wake_unlock
+		ok "管理器进程已不在（清理了过期 pid 文件）"
+		return 0
+	fi
+	if ! is_manager_pid "$pid"; then
+		warn "pid $pid 不是本目录的管理器（$(cmdline_of "$pid")），不动它"
+		rm -f "$MANAGER_PID_FILE"
+		return 1
+	fi
+
+	dim "停止管理器 pid $pid（托管的 pi-web 实例继续运行）…"
+	kill -TERM "$pid" 2>/dev/null
+	local waited=0
+	while [ "$waited" -lt $((WAIT_STOP_SECONDS * 10)) ]; do
+		pid_alive "$pid" || break
+		sleep 0.1
+		waited=$((waited + 1))
+	done
+	if pid_alive "$pid"; then
+		warn "${WAIT_STOP_SECONDS}s 没退出，强制结束"
+		kill -KILL "$pid" 2>/dev/null
+	fi
+	rm -f "$MANAGER_PID_FILE"
+	wake_unlock
+	ok "管理器已停止"
+}
+
+cmd_manager_status() {
+	need_node
+	local pid running=0
+	if pid="$(read_manager_pid)" && pid_alive "$pid" && is_manager_pid "$pid"; then
+		ok "管理器运行中（pid $pid）"
+		running=1
+	else
+		warn "管理器没有在运行（pid 文件：${MANAGER_PID_FILE}）"
+	fi
+
+	if port_open "$MANAGER_PROBE_HOST" "$MANAGER_PORT"; then
+		say "  地址：$MANAGER_DISPLAY_HOST:$MANAGER_PORT ${c_green}监听中${c_reset}"
+		if [ "$running" -eq 0 ]; then
+			dim "  端口有进程，但不是管理器（可能是旧的 pi-web）：lsof -i :$MANAGER_PORT"
+		fi
+	else
+		say "  地址：$MANAGER_DISPLAY_HOST:$MANAGER_PORT ${c_red}未监听${c_reset}"
+	fi
+
+	if [ "$running" -eq 1 ]; then
+		local info
+		info="$(manager_api_get "http://$MANAGER_URL_HOST:$MANAGER_PORT/api/instances")"
+		if [ -n "$info" ]; then
+			printf '%s' "$info" | "$NODE_BIN" -e '
+				let raw = "";
+				process.stdin.on("data", (chunk) => { raw += chunk; });
+				process.stdin.on("end", () => {
+					try {
+						const data = JSON.parse(raw);
+						const list = data.instances || [];
+						const live = list.filter((item) => item.runtime && item.runtime.pid).length;
+						console.log(`  实例：${live}/${list.length} 运行中`);
+						for (const item of list) {
+							const rt = item.runtime || {};
+							const pid = rt.pid ? ` pid ${rt.pid}` : "";
+							console.log(`    ${item.id}  ${item.host}:${item.port}  ${rt.state || "stopped"}${pid}  ${item.cwd}`);
+						}
+					} catch {
+						console.log("  无法解析 /api/instances（需要登录？）");
+					}
+				});
+			'
+		else
+			local status_json
+			status_json="$(manager_http_get "http://$MANAGER_URL_HOST:$MANAGER_PORT/api/auth/status")"
+			if printf '%s' "$status_json" | grep -q '"authRequired":true'; then
+				dim "  实例列表需要登录：设置 PI_WEB_MANAGER_USERNAME / PI_WEB_MANAGER_PASSWORD 后重试，或打开网页登录"
+			else
+				dim "  读不到 /api/instances（检查管理器日志）"
+			fi
+		fi
+	fi
+	say "  状态目录：$MANAGER_STATE_DIR"
+	say "  日志：$MANAGER_LOG_FILE"
+}
+
+cmd_manager_logs() {
+	[ -f "$MANAGER_LOG_FILE" ] || die "还没有管理器日志：$MANAGER_LOG_FILE"
+	tail -n 60 -f "$MANAGER_LOG_FILE"
+}
+
 cmd_run() {
 	need_node
 	ensure_bootstrap || return 1
@@ -543,6 +838,35 @@ usage() {
 CMD="${1:-start}"
 shift 2>/dev/null || true
 
+# 默认命令（start / stop / restart / status / logs / run）现在都指向管理器。
+# 单个 pi-web 的旧行为收进 `instance` 子命令，避免两套生命周期混在一起。
+MANAGER_CMD="start"
+INSTANCE_CMD=""
+case "$CMD" in
+	manager)
+		case "${1:-}" in
+			start|stop|status|logs|log|run|restart) MANAGER_CMD="$1"; shift ;;
+			-h|--help|help|"") MANAGER_CMD="help" ;;
+			*) err "manager 不认识：$1"; usage; exit 1 ;;
+		esac
+		[ "$MANAGER_CMD" = "help" ] && { usage; exit 0; }
+		CMD="manager"
+		;;
+	instance|server|piweb)
+		case "${1:-}" in
+			start|stop|status|logs|log|run|restart) INSTANCE_CMD="$1"; shift ;;
+			-h|--help|help|"") usage; exit 0 ;;
+			"") INSTANCE_CMD="start" ;;
+			*) err "instance 不认识：$1"; usage; exit 1 ;;
+		esac
+		CMD="instance"
+		;;
+	start|stop|restart|status|logs|log|run)
+		MANAGER_CMD="$CMD"
+		CMD="manager"
+		;;
+esac
+
 REPLACE=0
 SERVER_ARGS=()
 INSTALL_ARGS=()
@@ -559,14 +883,96 @@ done
 PORT="$(arg_value port "${PI_WEB_PORT:-4399}")"
 HOST="$(arg_value host "${PI_WEB_HOST:-127.0.0.1}")"
 
+MANAGER_ARGS=("${SERVER_ARGS[@]}")
+MANAGER_PORT="$(arg_value port "${PI_WEB_MANAGER_PORT:-$MANAGER_DEFAULT_PORT}")"
+MANAGER_HOST="$(arg_value host "${PI_WEB_MANAGER_HOST:-$MANAGER_DEFAULT_HOST}")"
+MANAGER_STATE_DIR="$(arg_value state-dir "${PI_WEB_MANAGER_STATE_DIR:-$MANAGER_DIR_DEFAULT}")"
+MANAGER_USERNAME="$(arg_value username "${PI_WEB_MANAGER_USERNAME:-$MANAGER_DEFAULT_USERNAME}")"
+
+# 登录密码优先级：显式 --password-hash / PI_WEB_MANAGER_PASSWORD_HASH
+#   > 显式 --password / PI_WEB_MANAGER_PASSWORD > 脚本默认（alpaca / Yakamoz123）。
+MANAGER_PASSWORD=""
+MANAGER_PASSWORD_HASH=""
+if [ -n "${PI_WEB_MANAGER_PASSWORD_HASH:-}" ] || arg_present password-hash; then
+	MANAGER_PASSWORD_HASH="$(arg_value password-hash "${PI_WEB_MANAGER_PASSWORD_HASH:-}")"
+	MANAGER_PASSWORD="$(arg_value password "${PI_WEB_MANAGER_PASSWORD:-}")"
+elif [ -n "${PI_WEB_MANAGER_PASSWORD:-}" ] || arg_present password; then
+	MANAGER_PASSWORD="$(arg_value password "${PI_WEB_MANAGER_PASSWORD:-}")"
+	MANAGER_PASSWORD_HASH=""
+else
+	MANAGER_PASSWORD="$MANAGER_DEFAULT_PASSWORD"
+	MANAGER_PASSWORD_HASH="$MANAGER_DEFAULT_PASSWORD_HASH"
+fi
+if [ -z "$MANAGER_USERNAME" ] && { [ -n "$MANAGER_PASSWORD" ] || [ -n "$MANAGER_PASSWORD_HASH" ]; }; then
+	MANAGER_USERNAME=admin
+fi
+case "$MANAGER_STATE_DIR" in
+	/*) ;;
+	*) MANAGER_STATE_DIR="$APP_DIR/$MANAGER_STATE_DIR" ;;
+esac
+MANAGER_PID_FILE="$MANAGER_STATE_DIR/manager.pid"
+MANAGER_LOG_FILE="$MANAGER_STATE_DIR/manager.log"
+case "$MANAGER_HOST" in
+	0.0.0.0|::|"[::]") MANAGER_PROBE_HOST=127.0.0.1 ;;
+	*) MANAGER_PROBE_HOST="$MANAGER_HOST" ;;
+esac
+case "$MANAGER_PROBE_HOST" in
+	\[*\])
+		MANAGER_PROBE_HOST="${MANAGER_PROBE_HOST#\[}"
+		MANAGER_PROBE_HOST="${MANAGER_PROBE_HOST%\]}"
+		;;
+esac
+case "$MANAGER_PROBE_HOST" in
+	*:*) MANAGER_URL_HOST="[$MANAGER_PROBE_HOST]" ;;
+	*) MANAGER_URL_HOST="$MANAGER_PROBE_HOST" ;;
+esac
+case "$MANAGER_HOST" in
+	\[*\])
+		MANAGER_DISPLAY_HOST="${MANAGER_HOST#\[}"
+		MANAGER_DISPLAY_HOST="${MANAGER_DISPLAY_HOST%\]}"
+		;;
+	*) MANAGER_DISPLAY_HOST="$MANAGER_HOST" ;;
+esac
+case "$MANAGER_DISPLAY_HOST" in
+	*:*) MANAGER_DISPLAY_HOST="[$MANAGER_DISPLAY_HOST]" ;;
+esac
+
+# 子进程环境：有哈希就只传哈希（不把默认明文塞进 /proc/<pid>/environ）；
+# 显式给了明文时传明文。CLI 的 --password / --password-hash 仍然会由 MANAGER_ARGS 传下去。
+MANAGER_ENV=(
+	PI_WEB_MANAGER_STATE_DIR="$MANAGER_STATE_DIR"
+	PI_WEB_MANAGER_HOST="$MANAGER_HOST"
+	PI_WEB_MANAGER_PORT="$MANAGER_PORT"
+	PI_WEB_MANAGER_USERNAME="$MANAGER_USERNAME"
+)
+if [ -n "$MANAGER_PASSWORD_HASH" ]; then
+	MANAGER_ENV+=(PI_WEB_MANAGER_PASSWORD_HASH="$MANAGER_PASSWORD_HASH" PI_WEB_MANAGER_PASSWORD=)
+else
+	MANAGER_ENV+=(PI_WEB_MANAGER_PASSWORD_HASH= PI_WEB_MANAGER_PASSWORD="$MANAGER_PASSWORD")
+fi
+
 case "$CMD" in
 	install|setup) cmd_install ;;
-	start) cmd_start ;;
-	stop) cmd_stop ;;
-	restart) cmd_restart ;;
-	status) cmd_status ;;
-	logs|log) cmd_logs ;;
-	run) cmd_run ;;
+	manager)
+		case "$MANAGER_CMD" in
+			start) cmd_manager_start ;;
+			stop) cmd_manager_stop ;;
+			restart) cmd_manager_restart ;;
+			status) cmd_manager_status ;;
+			logs|log) cmd_manager_logs ;;
+			run) cmd_manager_run ;;
+		esac
+		;;
+	instance)
+		case "$INSTANCE_CMD" in
+			start) cmd_start ;;
+			stop) cmd_stop ;;
+			restart) cmd_restart ;;
+			status) cmd_status ;;
+			logs|log) cmd_logs ;;
+			run) cmd_run ;;
+		esac
+		;;
 	-h|--help|help) usage ;;
 	*) usage; exit 1 ;;
 esac

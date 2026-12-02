@@ -182,6 +182,7 @@ async function main() {
 	// 11. 关键布局规则仍然在（防止键盘再次把输入框盖住）
 	assert.match(css, /height: var\(--app-height, 100dvh\)/, ".layout 应使用 --app-height 兜底 100dvh");
 	assert.match(css, /\.messages \{[^}]*overflow-x: hidden/, ".messages 应禁止横向滚动");
+	assert.match(css, /\.toasts \{[^}]*top: var\(--toasts-top/, ".toasts 应从右上角弹出（top 跟着顶栏高度走）");
 	assert.match(css, /\.toasts \{[^}]*pointer-events: none/, ".toasts 容器不应拦截点击");
 	assert.match(css, /\.composer \{[^}]*flex: 0 0 auto/, ".composer 不应被 flex 压扁");
 	console.log("✓ 移动端布局规则");
