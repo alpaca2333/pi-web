@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="zh-CN">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content" />
+		<meta name="color-scheme" content="dark" />
+		<title>pi web</title>
+		<script>
+			// 首屏前先应用保存的 DPI 缩放，避免先按 100% 绘一帧再跳变
+			try {
+				const saved = JSON.parse(localStorage.getItem("pi-web-settings") || "{}");
+				const raw = typeof saved.scale === "number" ? saved.scale : typeof saved.fontSize === "number" ? saved.fontSize / 15 : 1;
+				const scale = Math.min(2, Math.max(0.8, Math.round(raw * 100) / 100));
+				document.documentElement.style.fontSize = `${(16 * scale).toFixed(2)}px`;
+			} catch {
+				/* 首屏优化失败就等 app.js 再应用 */
+			}
+		</script>
+		<link rel="stylesheet" href="/styles.css" />
+		<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>π</text></svg>" />
+	</head>
+	<body>
+		<div class="layout">
+			<aside class="sidebar" id="sidebar">
+				<div class="sidebar-head">
+					<div class="brand"><span class="brand-mark">π</span><span>pi web</span></div>
+					<button id="new-chat" class="btn ghost" type="button">＋ 新对话</button>
+				</div>
+				<div class="sidebar-cwd" id="cwd-label" title=""></div>
+				<div class="session-list" id="session-list"></div>
+				<div class="sidebar-foot">
+					<span class="dot" id="conn-dot"></span>
+					<span id="conn-text">连接中…</span>
+					<button id="open-settings" class="settings-btn" type="button" title="设置" aria-label="打开设置" aria-haspopup="dialog" aria-controls="settings-modal">
+						<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+							<path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+						</svg>
+					</button>
+				</div>
+			</aside>
+			<div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+			<main class="main">
+				<button id="toggle-sidebar" class="icon-btn" type="button" aria-label="打开会话列表" aria-controls="sidebar" aria-expanded="false">☰</button>
+				<header class="topbar">
+					<div class="title-block">
+						<h1 id="session-title">新对话</h1>
+					</div>
+					<div class="controls">
+						<div class="model-picker" id="model-picker">
+							<button
+								id="model-btn"
+								class="model-btn"
+								type="button"
+								title="选择模型"
+								aria-label="选择模型"
+								aria-haspopup="dialog"
+								aria-expanded="false"
+								aria-controls="model-menu"
+							>
+								<span class="model-btn-label" id="model-btn-label">默认模型</span>
+								<span id="model-btn-dot" class="model-btn-dot hidden" aria-hidden="true"></span>
+								<svg class="model-btn-chevron" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
+									<path d="M6 9.5 12 15.5 18 9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+								</svg>
+							</button>
+							<div id="model-menu" class="model-menu hidden" role="dialog" aria-label="选择模型" tabindex="-1">
+								<div class="model-search">
+									<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+										<circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8" />
+										<path d="m16 16 4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+									</svg>
+									<input
+										id="model-search"
+										class="model-search-input"
+										type="text"
+										placeholder="搜索模型"
+										autocomplete="off"
+										spellcheck="false"
+										aria-label="搜索模型"
+										aria-controls="model-list"
+										aria-autocomplete="list"
+									/>
+									<kbd class="model-kbd">esc</kbd>
+								</div>
+								<div id="model-list" class="model-list" role="listbox" aria-label="模型列表"></div>
+								<div id="thinking-block" class="model-thinking hidden">
+									<button
+										id="thinking-toggle"
+										class="thinking-toggle"
+										type="button"
+										aria-expanded="false"
+										aria-controls="thinking-panel"
+									>
+										<span class="thinking-toggle-label">思考强度</span>
+										<span id="thinking-current" class="thinking-current"></span>
+										<svg class="thinking-chevron" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
+											<path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+										</svg>
+									</button>
+									<div id="thinking-panel" class="thinking-panel hidden">
+										<input
+											id="thinking-slider"
+											class="slider thinking-slider"
+											type="range"
+											min="0"
+											max="0"
+											step="1"
+											value="0"
+											aria-label="思考强度"
+										/>
+										<div id="thinking-ticks" class="thinking-ticks"></div>
+									</div>
+								</div>
+							</div>
+						</div>
+						<button id="toggle-fullscreen" class="settings-btn fs-btn hidden" type="button" title="全屏" aria-label="进入全屏" aria-pressed="false">
+							<svg class="ic-expand" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+								<path d="M9 4.5H4.5V9M15 4.5h4.5V9M15 19.5h4.5V15M9 19.5H4.5V15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+							</svg>
+							<svg class="ic-exit hidden" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+								<path d="M4.5 9H9V4.5M19.5 9H15V4.5M19.5 15H15v4.5M4.5 15H9v4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+							</svg>
+						</button>
+					</div>
+				</header>
+
+				<div class="messages" id="messages">
+					<div class="empty-state" id="empty-state">
+						<div class="empty-mark">π</div>
+					</div>
+				</div>
+				<button id="jump-latest" class="jump-latest hidden" type="button">回到最新 ↓</button>
+
+				<!-- 当前目标（/goal）：常驻在输入框上方，点「详情」看完整目标 -->
+				<section id="goal-bar" class="goal-bar hidden" aria-label="当前目标"></section>
+
+				<form class="composer" id="composer">
+					<div id="ext-widget-above" class="ext-widgets hidden" aria-live="polite"></div>
+					<div id="command-menu" class="command-menu hidden" role="listbox" aria-label="指令补全"></div>
+					<div class="attachments hidden" id="attachments" aria-label="待发送图片"></div>
+					<div class="composer-row">
+						<button id="attach" class="attach-btn" type="button" title="添加图片" aria-label="添加图片">
+							<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+								<path d="M16.5 6.5v8a4.5 4.5 0 0 1-9 0V6a3 3 0 0 1 6 0v8.5a1.5 1.5 0 0 1-3 0V7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+							</svg>
+						</button>
+						<button
+							id="slash-btn"
+							class="attach-btn slash-btn"
+							type="button"
+							title="指令（/）"
+							aria-label="打开指令列表"
+							aria-haspopup="listbox"
+							aria-controls="command-menu"
+						>/</button>
+						<textarea
+							id="input"
+							rows="1"
+							aria-label="给 pi 发消息"
+							aria-autocomplete="list"
+							aria-controls="command-menu"
+							aria-expanded="false"
+						></textarea>
+						<div class="composer-actions">
+							<button id="composer-action" class="composer-action" type="submit" aria-label="发送" title="发送">
+								<svg class="ic-send" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+									<path d="M12 19V5M6 11l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+								</svg>
+								<svg class="ic-stop hidden" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+									<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" />
+								</svg>
+							</button>
+						</div>
+					</div>
+					<input id="file-input" class="hidden" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple />
+					<div id="ext-widget-below" class="ext-widgets hidden" aria-live="polite"></div>
+				</form>
+				<div class="statusbar">
+					<span id="status-text"></span>
+					<span id="stats" class="stats">
+						<span id="stat-tokens" class="stat hidden"></span>
+						<span id="stat-cost" class="stat hidden"></span>
+						<span id="stat-tps" class="stat stat-tps hidden" title="输出速度（最近一条回复）"></span>
+						<span id="stat-cache" class="stat stat-cache hidden" title="缓存命中率（最近一次请求）"></span>
+						<span id="stat-ctx" class="stat stat-ctx hidden" role="img">
+							<svg class="ctx-ring" viewBox="0 0 22 22" aria-hidden="true">
+								<circle class="ctx-ring-track" cx="11" cy="11" r="8" />
+								<circle id="ctx-ring-fill" class="ctx-ring-fill" cx="11" cy="11" r="8" />
+							</svg>
+							<span id="stat-ctx-pct" class="ctx-pct"></span>
+						</span>
+					</span>
+				</div>
+			</main>
+		</div>
+
+		<div class="toasts" id="toasts"></div>
+		<div class="lightbox hidden" id="lightbox" role="dialog" aria-modal="true" aria-label="图片预览">
+			<img alt="图片预览" />
+		</div>
+
+		<div class="modal hidden" id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+			<div class="modal-card" role="document">
+				<header class="modal-head">
+					<h2 id="settings-title">设置</h2>
+					<button id="settings-close" class="modal-close" type="button" aria-label="关闭设置">✕</button>
+				</header>
+				<div class="modal-body">
+					<div class="setting">
+						<div class="setting-head">
+							<label for="scale-slider">界面缩放</label>
+							<output id="scale-value" class="setting-value" for="scale-slider">100%</output>
+						</div>
+						<input id="scale-slider" class="slider" type="range" min="80" max="200" step="5" value="100" />
+						<div class="setting-preview">
+							<p>预览：文字、间距、圆角、图标一起按比例缩放（DPI 缩放）。</p>
+							<p>比例保存在本机浏览器，不影响其他设备。</p>
+						</div>
+						<div class="setting-actions">
+							<button id="scale-reset" class="btn ghost" type="button">恢复默认</button>
+						</div>
+					</div>
+				</div>
+			</div>
+		</div>
+
+		<div class="modal hidden" id="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+			<div class="modal-card confirm-card" role="document">
+				<header class="modal-head">
+					<h2 id="confirm-title">确认</h2>
+					<button id="confirm-close" class="modal-close" type="button" aria-label="取消">✕</button>
+				</header>
+				<div class="modal-body">
+					<p class="confirm-text" id="confirm-text"></p>
+					<div class="confirm-actions">
+						<button id="confirm-cancel" class="btn ghost" type="button">取消</button>
+						<button id="confirm-ok" class="btn danger" type="button">确定</button>
+					</div>
+				</div>
+			</div>
+		</div>
+
+		<!-- 目标（/goal）：没有目标时是新建表单，有目标时是详情 + 操作 -->
+		<div class="modal hidden" id="goal-modal" role="dialog" aria-modal="true" aria-labelledby="goal-modal-title">
+			<div class="modal-card goal-card" role="document">
+				<header class="modal-head">
+					<h2 id="goal-modal-title">目标</h2>
+					<button id="goal-close" class="modal-close" type="button" aria-label="关闭">✕</button>
+				</header>
+				<div class="modal-body" id="goal-body"></div>
+			</div>
+		</div>
+
+		<!-- 扩展交互（select / confirm / input / editor）：扩展在等这个回答，
+		     填完才会继续跑，所以它盖在其它弹窗之上。 -->
+		<div class="modal hidden" id="ui-modal" role="dialog" aria-modal="true" aria-labelledby="ui-title" aria-describedby="ui-message">
+			<div class="modal-card ui-card" role="document">
+				<header class="modal-head">
+					<h2 id="ui-title">扩展请求</h2>
+					<button id="ui-close" class="modal-close" type="button" aria-label="取消">✕</button>
+				</header>
+				<div class="modal-body">
+					<p class="confirm-text" id="ui-message"></p>
+					<div id="ui-options" class="ui-options hidden" role="listbox" aria-label="选项"></div>
+					<input id="ui-input" class="ui-input hidden" type="text" aria-label="输入" />
+					<textarea id="ui-editor" class="ui-editor hidden" rows="8" aria-label="编辑器"></textarea>
+					<div class="confirm-actions">
+						<button id="ui-cancel" class="btn ghost" type="button">取消</button>
+						<button id="ui-ok" class="btn primary" type="button">确定</button>
+					</div>
+				</div>
+			</div>
+		</div>
+		<script type="module" src="/app.js"></script>
+	</body>
+</html>

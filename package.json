@@ -1,0 +1,18 @@
+{
+	"name": "pi-web",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Web client for the pi coding agent, bridged to `pi --mode rpc`",
+	"type": "module",
+	"scripts": {
+		"start": "node server.js",
+		"test": "node test/thinking-render.mjs && node test/process-fold.mjs && node test/history-render.mjs && node test/image-attach.mjs && node test/settings-font.mjs && node test/mobile-input.mjs && node test/slash-commands.mjs && node test/goal.mjs && node test/model-picker.mjs && node test/stats-bar.mjs && node test/delete-session.mjs && node test/reconnect.mjs && node test/link-watchdog.mjs && node test/reopen.mjs && node test/fast-load.mjs && node test/fullscreen.mjs && node test/extension-ui.mjs && node test/ui-smoke.mjs",
+		"purge:smoke-sessions": "node test/purge-smoke-sessions.mjs"
+	},
+	"engines": {
+		"node": ">=20"
+	},
+	"devDependencies": {
+		"jsdom": "^31.0.1"
+	}
+}
